@@ -343,14 +343,23 @@ export function updateMetadata(runDir: string, patch: Partial<RunMetadata>): Run
 	});
 }
 
-export async function waitForRunShutdown(runDir: string, timeoutMs = 2000): Promise<boolean> {
+/**
+ * Wait until the run's tmux session or pane is gone, or the timeout elapses.
+ *
+ * Presence in tmux is the only reliable end-of-life signal. A child killed by signal
+ * cannot record its own exit: tmux destroys the terminal first, the terminal-lost path
+ * races pi's shutdown, and the child's `session_shutdown` handler never runs. Measured
+ * on pi 1.8.0: a graceful quit (Ctrl+D) writes `state: "exited"` in under 200ms, while
+ * `tmux kill-session` never writes at all. Waiting for the child's metadata would
+ * therefore always time out on every kill, in both pane and session mode.
+ */
+export async function waitForRunGone(metadata: RunMetadata, timeoutMs = 2000): Promise<boolean> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
-		const metadata = readMetadata(runDir);
-		if (!metadata || metadata.state === "exited") return true;
+		if (!runAlive(metadata)) return true;
 		await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 50));
 	}
-	return false;
+	return !runAlive(metadata);
 }
 
 export function removeRunDir(runDir: string): void {

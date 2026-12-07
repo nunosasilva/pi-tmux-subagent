@@ -135,9 +135,11 @@ test("concurrent writers preserve both fields (probabilistic smoke test)", withC
 	assert.ok(final.error, "error should survive");
 }));
 
-test("waitForRunShutdown returns true for an exited run", withCleanup(async (dirs) => {
+test("waitForRunGone returns true for a run whose session is gone", withCleanup(async (dirs) => {
 	const dir = tmpRunDir();
 	dirs.push(dir);
-	writeFileSync(join(dir, "metadata.json"), JSON.stringify(validMetadata(dir, { state: "exited" })));
-	assert.equal(await shared.waitForRunShutdown(dir, 100), true);
+	const metadata = validMetadata(dir);
+	writeFileSync(join(dir, "metadata.json"), JSON.stringify(metadata));
+	// No tmux session or pane exists for this run, in either mode.
+	assert.equal(await shared.waitForRunGone(metadata, 100), true);
 }));

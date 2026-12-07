@@ -28,7 +28,7 @@ import {
 	type RunMetadata,
 	tmuxUnavailableReason,
 	updateMetadata,
-	waitForRunShutdown,
+	waitForRunGone,
 	writeMetadata,
 } from "./shared.ts";
 
@@ -371,17 +371,17 @@ async function stopSubagent(args: string[]): Promise<string> {
 	const wasRunning = runAlive(metadata);
 	killRunProcess(metadata);
 	if (wasRunning) {
-		const shutDown = await waitForRunShutdown(metadata.runDir);
-		if (!shutDown) {
-			// The child may still be writing; keep the run dir and record the failure.
-			// Do not mark it suspended: a later session start must not relaunch a
-			// subagent the user just stopped.
+		const gone = await waitForRunGone(metadata);
+		if (!gone) {
+			// The session or pane survived the kill: something is wedged. Keep the run dir
+			// and record it. Do not mark it suspended: a later session start must not
+			// relaunch a subagent the user just stopped.
 			try {
-				updateMetadata(metadata.runDir, { state: "error", error: "Stopped by parent; did not shut down in time" });
+				updateMetadata(metadata.runDir, { state: "error", error: "Stopped by parent; still running after the kill" });
 			} catch {
 				// The run dir may have vanished; the kill already happened.
 			}
-			return `Stopped ${runDisplayName(metadata)} (still shutting down; run dir kept)\n`;
+			return `Stopped ${runDisplayName(metadata)} (still running; run dir kept)\n`;
 		}
 	}
 	removeRunDir(metadata.runDir);

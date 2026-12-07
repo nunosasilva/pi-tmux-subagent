@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shared, commands, withAgentDir, withEnv, withTmuxTmpDir, tmuxAvailable, validMetadata, writeMetadata } from "./harness.mjs";
@@ -26,6 +26,51 @@ test("session lifecycle: new-session, list-sessions, has-session, kill-session",
 	assert.equal(shared.tmuxSessionExists("isolated"), true);
 	spawnSync("tmux", ["kill-session", "-t", "isolated"]);
 	assert.equal(shared.tmuxSessionExists("isolated"), false);
+}));
+
+test("waitForRunGone: false while the session is alive, true once it is killed", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
+	const runDir = mkdtempSync(join(tmpdir(), "gone-"));
+	const metadata = validMetadata(runDir);
+	const session = `pi-subagent-${runDir.split("/").pop()}`;
+	const created = spawnSync("tmux", ["new-session", "-d", "-s", session, "--", "sleep", "30"], { encoding: "utf8" });
+	assert.equal(created.status, 0, created.stderr);
+	try {
+		await withEnv({ PI_SUBAGENT_MODE: "session", TMUX: undefined }, async () => {
+			// A live session is never reported gone, even after the timeout.
+			assert.equal(await shared.waitForRunGone(metadata, 200), false);
+			spawnSync("tmux", ["kill-session", "-t", session]);
+			assert.equal(await shared.waitForRunGone(metadata, 1000), true);
+		});
+	} finally {
+		spawnSync("tmux", ["kill-session", "-t", session]);
+		rmSync(runDir, { recursive: true, force: true });
+	}
+}));
+
+// The regression this guards: a child killed by signal never records its own exit (tmux
+// destroys the terminal, pi's terminal-lost path beats session_shutdown), so anything that
+// waits for `state: "exited"` times out on every kill. stop() must decide on liveness.
+test("stop removes the run dir when the killed child never records its exit", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
+	await withAgentDir(async (root) => {
+		const handle = "abc123";
+		const runDir = join(root, "subagents", handle);
+		writeMetadata(runDir, validMetadata(runDir, { state: "busy" }));
+		const session = `pi-subagent-${handle}`;
+		// A stand-in child that never writes metadata, exactly like a signal-killed pi.
+		const created = spawnSync("tmux", ["new-session", "-d", "-s", session, "--", "sleep", "30"], { encoding: "utf8" });
+		assert.equal(created.status, 0, created.stderr);
+		try {
+			await withEnv({ PI_SUBAGENT_MODE: "session", TMUX: undefined }, async () => {
+				assert.equal(shared.runAlive(shared.readMetadata(runDir)), true, "fixture child must look alive");
+				const result = await commands.runSubagentCommand(["stop", handle], { cwd: runDir });
+				assert.match(result.output, /^Stopped abc123/);
+				assert.doesNotMatch(result.output, /still/, "must not report a timeout for a dead child");
+				assert.equal(existsSync(runDir), false, "run dir must be removed");
+			});
+		} finally {
+			spawnSync("tmux", ["kill-session", "-t", session]);
+		}
+	});
 }));
 
 test("wait: busy run with a live session times out", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {

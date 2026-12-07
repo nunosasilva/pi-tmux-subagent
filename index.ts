@@ -23,9 +23,10 @@ import {
 	runMode,
 	runTmuxSession,
 	type InboxMessage,
+	type RunMetadata,
 	tmuxUnavailableReason,
 	updateMetadata,
-	waitForRunShutdown,
+	waitForRunGone,
 } from "./shared.ts";
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
@@ -367,7 +368,7 @@ export default function subagentExtension(pi: ExtensionAPI) {
 			// Kill-on-quit is opt-in (PI_SUBAGENT_KILL_ON_QUIT=1): kill every child and drop its run dir,
 			// instead of suspending for a later resume. Default is suspend + resume.
 			const killOnQuit = process.env.PI_SUBAGENT_KILL_ON_QUIT?.trim() === "1";
-			const stopping: string[] = [];
+			const stopping: RunMetadata[] = [];
 			for (const run of listRuns(ctx.sessionManager.getSessionId())) {
 				if (!runAlive(run)) {
 					if (!run.suspended) removeRunDir(run.runDir);
@@ -377,15 +378,15 @@ export default function subagentExtension(pi: ExtensionAPI) {
 					updateMetadata(run.runDir, { suspended: true });
 				}
 				killRunProcess(run);
-				stopping.push(run.runDir);
+				stopping.push(run);
 			}
-			const shutdowns = await Promise.all(stopping.map((dir) => waitForRunShutdown(dir)));
+			const gone = await Promise.all(stopping.map((run) => waitForRunGone(run)));
 			if (killOnQuit) {
-				// Only drop the run dir once the child has actually shut down; a slow-dying
-				// child keeps its transcript and is marked so it stays inspectable.
+				// Only drop the run dir once the process is actually gone; one that survives the
+				// kill keeps its transcript and is marked so it stays inspectable.
 				for (let i = 0; i < stopping.length; i++) {
-					if (shutdowns[i]) removeRunDir(stopping[i]);
-					else updateMetadata(stopping[i], { state: "error", error: "Child did not shut down in time" });
+					if (gone[i]) removeRunDir(stopping[i].runDir);
+					else updateMetadata(stopping[i].runDir, { state: "error", error: "Child did not shut down in time" });
 				}
 			}
 		});
