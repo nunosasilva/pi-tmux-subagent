@@ -115,16 +115,22 @@ export function isValidPaneId(id: unknown): id is string {
 }
 
 /**
- * True when the pane named by `paneId` still exists on the tmux server.
+ * True when the pane named by `paneId` still exists on the tmux server and is not dead.
  * Checks membership in `list-panes` rather than `display-message`: tmux 3.6 exits 0
  * for display-message against a dead or never-existed pane, printing nothing, so the
  * status code alone is not a reliable "exists" signal.
+ *
+ * `remain-on-exit` keeps an exited pane listed with `pane_dead=1`; such a pane has no
+ * process behind it, so it cannot host a run and must not count as alive.
  */
 export function paneExists(paneId: unknown): boolean {
 	if (!isValidPaneId(paneId)) return false;
-	const result = spawnSync("tmux", ["list-panes", "-a", "-F", "#{pane_id}"], { encoding: "utf8" });
+	const result = spawnSync("tmux", ["list-panes", "-a", "-F", "#{pane_id} #{pane_dead}"], { encoding: "utf8" });
 	if (result.error || result.status !== 0) return false;
-	return result.stdout.split("\n").some((line) => line.trim() === paneId);
+	return result.stdout.split("\n").some((line) => {
+		const [id, dead] = line.trim().split(/\s+/);
+		return id === paneId && dead !== "1";
+	});
 }
 
 /** Kill whatever is left of a run, then delete its directory. */

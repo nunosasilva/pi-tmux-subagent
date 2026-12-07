@@ -19,6 +19,22 @@ test("paneExists: real pane is found, dead pane is not", { skip: !tmuxAvailable(
 	assert.equal(shared.paneExists("not-a-pane"), false);
 }));
 
+test("paneExists: a pane retained by remain-on-exit is not alive", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
+	// With remain-on-exit, an exited pane stays listed with pane_dead=1. It has no process
+	// behind it, so runAlive must not report the run as still alive. The session has to exist
+	// before the option is set: on a fresh server, setting it would create and immediately
+	// tear down a server (no sessions), losing the option.
+	const created = spawnSync("tmux", ["new-session", "-d", "-s", "dying", "-P", "-F", "#{pane_id}", "--", "sleep", "2"], { encoding: "utf8" });
+	assert.equal(created.status, 0, created.stderr);
+	const paneId = created.stdout.trim();
+	spawnSync("tmux", ["set-option", "-g", "remain-on-exit", "on"]);
+	assert.equal(shared.paneExists(paneId), true, "pane is alive while its process runs");
+	await new Promise((resolveDelay) => setTimeout(resolveDelay, 2400));
+	const panes = spawnSync("tmux", ["list-panes", "-a", "-F", "#{pane_id} #{pane_dead}"], { encoding: "utf8" }).stdout.trim();
+	assert.equal(panes, `${paneId} 1`, "pane should still be listed and marked dead");
+	assert.equal(shared.paneExists(paneId), false, "a dead pane must not count as alive");
+}));
+
 test("session lifecycle: new-session, list-sessions, has-session, kill-session", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
 	spawnSync("tmux", ["new-session", "-d", "-s", "isolated"]);
 	const sessions = shared.listTmuxSessions();
