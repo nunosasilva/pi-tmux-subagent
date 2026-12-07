@@ -5,29 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { shared, commands, withAgentDir, withEnv, validMetadata, writeMetadata } from "./harness.mjs";
-
-function tmuxAvailable() {
-	const result = spawnSync("tmux", ["-V"], { encoding: "utf8" });
-	return !result.error && result.status === 0;
-}
-
-function withTmuxTmpDir(fn) {
-	return async () => {
-		const tmp = mkdtempSync(join(tmpdir(), "pi-subagent-test-tmux-"));
-		const previous = process.env.TMUX_TMPDIR;
-		process.env.TMUX_TMPDIR = tmp;
-		try {
-			await fn();
-		} finally {
-			// Kill the isolated server while TMUX_TMPDIR is still active, then restore.
-			spawnSync("tmux", ["kill-server"], { encoding: "utf8", env: { ...process.env, TMUX_TMPDIR: tmp } });
-			if (previous === undefined) delete process.env.TMUX_TMPDIR;
-			else process.env.TMUX_TMPDIR = previous;
-			rmSync(tmp, { recursive: true, force: true });
-		}
-	};
-}
+import { shared, commands, withAgentDir, withEnv, withTmuxTmpDir, tmuxAvailable, validMetadata, writeMetadata } from "./harness.mjs";
 
 test("paneExists: real pane is found, dead pane is not", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
 	const created = spawnSync("tmux", ["new-session", "-d", "-s", "isolated", "-P", "-F", "#{pane_id}"], { encoding: "utf8" });

@@ -4,7 +4,7 @@ import assert from "node:assert";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commands, shared, withAgentDir, withEnv, validMetadata, writeMetadata } from "./harness.mjs";
+import { commands, shared, withAgentDir, withEnv, withTmuxTmpDir, tmuxAvailable, validMetadata, writeMetadata } from "./harness.mjs";
 
 async function fixtureRun(fn, overrides = {}) {
 	await withAgentDir(async (root) => {
@@ -53,7 +53,7 @@ test("rename: a valid name is persisted", async () => {
 	});
 });
 
-test("status: a dead pane in pane mode reports exited with no attach line", async () => {
+test("status: a dead pane in pane mode reports exited with no attach line", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
 	await fixtureRun(async (handle) => {
 		await withEnv({ PI_SUBAGENT_MODE: "pane" }, async () => {
 			const result = await commands.runSubagentCommand(["status", handle], { cwd: "/tmp" });
@@ -61,4 +61,4 @@ test("status: a dead pane in pane mode reports exited with no attach line", asyn
 			assert.doesNotMatch(result.output, /Attach:/);
 		});
 	}, { state: "busy", paneId: "%999" });
-});
+}));

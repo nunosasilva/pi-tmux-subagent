@@ -71,6 +71,10 @@ To instead hard-kill every child on quit and delete its run dir/transcript, set:
 PI_SUBAGENT_KILL_ON_QUIT=1
 ```
 
+## Storage and upgrades
+
+Each run lives in `$PI_CODING_AGENT_DIR/subagents/<handle>/` (`metadata.json`, `session.jsonl`, `inbox/`). `metadata.json` is schema v2. At session start, a run whose metadata cannot be read as v2 is discarded, including its transcript; metadata with a newer schema version is kept but not listed. A run is kept when it belongs to this session, when its parent session file still exists, when the parent was ephemeral, or when it is suspended. Downgrading Pi or hand-editing metadata can therefore discard a transcript. This is the current behaviour and may change to quarantine rather than delete in a future release.
+
 ## Pane-mode notes
 
 - Panes are child processes of the tmux session, not of the parent tmux client: if the parent client detaches or the server restarts, the panes survive as long as the tmux session does.

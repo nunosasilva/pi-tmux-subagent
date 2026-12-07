@@ -109,6 +109,30 @@ export function findPiTypes(preferredVersion) {
 }
 
 /** Run fn with PI_CODING_AGENT_DIR pointed at a fresh temp dir; restore afterwards. */
+export function tmuxAvailable() {
+	const { spawnSync } = require("node:child_process");
+	const result = spawnSync("tmux", ["-V"], { encoding: "utf8" });
+	return !result.error && result.status === 0;
+}
+
+export function withTmuxTmpDir(fn) {
+	return async () => {
+		const { spawnSync } = require("node:child_process");
+		const tmp = mkdtempSync(join(tmpdir(), "pi-subagent-test-tmux-"));
+		const previous = process.env.TMUX_TMPDIR;
+		process.env.TMUX_TMPDIR = tmp;
+		try {
+			await fn();
+		} finally {
+			// Kill the isolated server while TMUX_TMPDIR is still active, then restore.
+			spawnSync("tmux", ["kill-server"], { encoding: "utf8", env: { ...process.env, TMUX_TMPDIR: tmp } });
+			if (previous === undefined) delete process.env.TMUX_TMPDIR;
+			else process.env.TMUX_TMPDIR = previous;
+			rmSync(tmp, { recursive: true, force: true });
+		}
+	};
+}
+
 export async function withAgentDir(fn) {
 	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-agent-"));
 	const previous = process.env.PI_CODING_AGENT_DIR;
