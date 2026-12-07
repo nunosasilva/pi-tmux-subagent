@@ -43,6 +43,6 @@
     "typebox": "*"
   },
   "scripts": {
-    "test": "node --test test/shared.test.mjs"
+    "test": "node --test test/*.test.mjs"
   }
 }

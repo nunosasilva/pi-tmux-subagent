@@ -232,7 +232,8 @@ function isProcessAlive(pid: number): boolean {
 	}
 }
 
-function withMetadataLock<T>(runDir: string, fn: () => T): T | undefined {
+// Exported for tests; not part of the public API.
+export function withMetadataLock<T>(runDir: string, fn: () => T): T | undefined {
 	const lockDir = join(runDir, ".lock");
 	const token = `${process.pid} ${Math.random().toString(36).slice(2)} ${Date.now()}`;
 	const deadline = Date.now() + LOCK_DEADLINE_MS;
@@ -294,8 +295,31 @@ function withMetadataLock<T>(runDir: string, fn: () => T): T | undefined {
 	}
 }
 
+const PATCHABLE_KEYS = new Set([
+	"name",
+	"parentSessionId",
+	"parentSessionFile",
+	"sessionFile",
+	"cwd",
+	"provider",
+	"model",
+	"thinking",
+	"paneId",
+	"launchArgs",
+	"suspended",
+	"state",
+	"hasStarted",
+	"error",
+]);
+
 export function updateMetadata(runDir: string, patch: Partial<RunMetadata>): RunMetadata | undefined {
 	if (!existsSync(runDir)) return undefined;
+	for (const key of Object.keys(patch)) {
+		if (!PATCHABLE_KEYS.has(key)) throw new Error(`Unknown metadata field: ${key}`);
+	}
+	if (patch.state !== undefined && !VALID_STATES.has(patch.state)) {
+		throw new Error(`Invalid state: ${patch.state}`);
+	}
 	return withMetadataLock(runDir, () => {
 		const current = readMetadata(runDir);
 		if (!current) return undefined;
@@ -565,6 +589,53 @@ export function readLastEntry(sessionFile: string): SessionEntry | undefined {
 		}
 	}
 	return activeBranch(entries).at(-1);
+}
+
+/**
+ * The last message entry on the active branch, ignoring bookkeeping entries (thinking_level_change,
+ * model_change, label, custom, usage, session, …). A completed turn ends with an assistant message;
+ * a trailing user/toolResult/bashExecution means the turn was interrupted.
+ */
+export function readLastMessageEntry(sessionFile: string): SessionEntry | undefined {
+	let content: string;
+	try {
+		content = readFileSync(sessionFile, "utf8");
+	} catch {
+		return undefined;
+	}
+	const entries: SessionEntry[] = [];
+	for (const line of content.split("\n")) {
+		if (!line.trim()) continue;
+		try {
+			const value: unknown = JSON.parse(line);
+			if (isSessionEntry(value)) entries.push(value);
+		} catch {
+			// The final JSONL record may still be in the process of being appended.
+		}
+	}
+	const branch = activeBranch(entries);
+	for (let i = branch.length - 1; i >= 0; i--) {
+		if (branch[i].type === "message") return branch[i];
+	}
+	return undefined;
+}
+
+/** The session-file format version from the header line, or undefined when unreadable. */
+export function sessionFormatVersion(sessionFile: string): number | undefined {
+	let firstLine: string;
+	try {
+		const content = readFileSync(sessionFile, "utf8");
+		firstLine = content.split("\n", 1)[0];
+	} catch {
+		return undefined;
+	}
+	try {
+		const value: unknown = JSON.parse(firstLine);
+		const version = (value as { version?: unknown } | null)?.version;
+		return typeof version === "number" ? version : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 export function readLatestAssistant(sessionFile: string): AssistantMessage | undefined {

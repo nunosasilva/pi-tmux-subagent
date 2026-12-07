@@ -12,7 +12,7 @@ import {
 	listTmuxSessions,
 	isAssistantEntry,
 	pendingInbox,
-	readLastEntry,
+	readLastMessageEntry,
 	readLatestAssistant,
 	readMetadata,
 	removeRunDir,
@@ -330,10 +330,10 @@ async function waitSubagent(args: string[], signal?: AbortSignal): Promise<Comma
 	const deadline = Date.now() + timeoutSeconds * 1000;
 
 	const terminalAssistant = (sessionFile: string): AssistantMessage | undefined => {
-		// A completed turn ends with an assistant entry; an interrupted one leaves a trailing
-		// toolResult/user entry (or an assistant with a non-terminal stopReason). Only accept
-		// the transcript when the active branch ends in a terminal assistant entry.
-		const last = readLastEntry(sessionFile);
+		// A completed turn ends with an assistant message; an interrupted one leaves a trailing
+		// user/toolResult/bashExecution entry (or an assistant with a non-terminal stopReason).
+		// Bookkeeping entries (thinking_level_change, model_change, …) are ignored.
+		const last = readLastMessageEntry(sessionFile);
 		if (!last || !isAssistantEntry(last)) return undefined;
 		const message = last.message;
 		if (message.stopReason !== undefined && NON_TERMINAL_STOP_REASONS.has(message.stopReason)) return undefined;
