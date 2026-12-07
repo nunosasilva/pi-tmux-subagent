@@ -43,7 +43,7 @@ export interface InboxMessage {
 	delivery: "auto" | "followUp";
 }
 
-interface SessionEntry {
+export interface SessionEntry {
 	type: string;
 	id: string;
 	parentId: string | null;
@@ -232,51 +232,64 @@ function isProcessAlive(pid: number): boolean {
 	}
 }
 
-function withMetadataLock<T>(runDir: string, fn: () => T): T {
+function withMetadataLock<T>(runDir: string, fn: () => T): T | undefined {
 	const lockDir = join(runDir, ".lock");
 	const token = `${process.pid} ${Math.random().toString(36).slice(2)} ${Date.now()}`;
 	const deadline = Date.now() + LOCK_DEADLINE_MS;
-	for (;;) {
-		try {
-			mkdirSync(lockDir);
-			writeFileSync(join(lockDir, "owner"), token, { mode: 0o600 });
-			break;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			// A stale lock is broken: owner pid is dead, or the lock directory is older
-			// than LOCK_STALE_MS. A missing owner file means the holder is between
-			// mkdir and write — only break when the directory itself is stale.
-			let stale = false;
-			try {
-				const [pidText, , mtimeText] = readFileSync(join(lockDir, "owner"), "utf8").trim().split(" ");
-				const pid = Number(pidText);
-				const ownerMtime = Number(mtimeText);
-				stale = !isProcessAlive(pid) || Date.now() - ownerMtime > LOCK_STALE_MS;
-			} catch {
-				try {
-					stale = Date.now() - statSync(lockDir).mtimeMs > LOCK_STALE_MS;
-				} catch {
-					stale = false;
-				}
-			}
-			if (stale) {
-				rmSync(lockDir, { recursive: true, force: true });
-				continue;
-			}
-			if (Date.now() > deadline) throw new Error("Timed out acquiring metadata lock");
-			Atomics.wait(LOCK_WAIT_BUFFER, 0, 0, 10);
-		}
-	}
+	let acquired = false;
 	try {
+		for (;;) {
+			try {
+				mkdirSync(lockDir);
+				try {
+					writeFileSync(join(lockDir, "owner"), token, { mode: 0o600 });
+				} catch (error) {
+					// The owner write failed; release the lock we just created. No successor
+					// can exist yet (stealing needs the stale window), so this is safe.
+					rmSync(lockDir, { recursive: true, force: true });
+					throw error;
+				}
+				acquired = true;
+				break;
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code === "ENOENT") return undefined; // Run dir vanished mid-acquisition.
+				if (code !== "EEXIST") throw error;
+				// A stale lock is broken: owner pid is dead, or the lock directory is older
+				// than LOCK_STALE_MS. A missing owner file means the holder is between
+				// mkdir and write — only break when the directory itself is stale.
+				let stale = false;
+				try {
+					const [pidText, , mtimeText] = readFileSync(join(lockDir, "owner"), "utf8").trim().split(" ");
+					const pid = Number(pidText);
+					const ownerMtime = Number(mtimeText);
+					stale = !isProcessAlive(pid) || Date.now() - ownerMtime > LOCK_STALE_MS;
+				} catch {
+					try {
+						stale = Date.now() - statSync(lockDir).mtimeMs > LOCK_STALE_MS;
+					} catch {
+						stale = false;
+					}
+				}
+				if (stale) {
+					rmSync(lockDir, { recursive: true, force: true });
+					continue;
+				}
+				if (Date.now() > deadline) throw new Error("Timed out acquiring metadata lock");
+				Atomics.wait(LOCK_WAIT_BUFFER, 0, 0, 10);
+			}
+		}
 		return fn();
 	} finally {
 		// Only remove the lock if we still own it; a successor may have taken over.
-		try {
-			if (readFileSync(join(lockDir, "owner"), "utf8").trim() === token) {
-				rmSync(lockDir, { recursive: true, force: true });
+		if (acquired) {
+			try {
+				if (readFileSync(join(lockDir, "owner"), "utf8").trim() === token) {
+					rmSync(lockDir, { recursive: true, force: true });
+				}
+			} catch {
+				// Owner file gone: the lock was already broken or taken over.
 			}
-		} catch {
-			// Owner file gone: the lock was already broken or taken over.
 		}
 	}
 }
@@ -529,7 +542,7 @@ function activeBranch(entries: SessionEntry[]): SessionEntry[] {
 	return branch.reverse();
 }
 
-function isAssistantEntry(entry: SessionEntry): entry is AssistantEntry {
+export function isAssistantEntry(entry: SessionEntry): entry is AssistantEntry {
 	if (entry.type !== "message" || typeof entry.message !== "object" || entry.message === null) return false;
 	return (entry.message as Record<string, unknown>).role === "assistant";
 }

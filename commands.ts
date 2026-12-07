@@ -10,6 +10,7 @@ import {
 	launchRun,
 	listRuns,
 	listTmuxSessions,
+	isAssistantEntry,
 	pendingInbox,
 	readLastEntry,
 	readLatestAssistant,
@@ -22,7 +23,6 @@ import {
 	killRunProcess,
 	runMode,
 	isValidRunName,
-	type AssistantEntry,
 	type AssistantMessage,
 	type InboxMessage,
 	type RunMetadata,
@@ -48,6 +48,7 @@ export interface CommandResult {
 }
 
 const VALID_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const NON_TERMINAL_STOP_REASONS = new Set(["toolUse", "pending", "deferred"]);
 const extensionPath = join(dirname(fileURLToPath(import.meta.url)), "index.ts");
 
 function fail(message: string): never {
@@ -330,13 +331,12 @@ async function waitSubagent(args: string[], signal?: AbortSignal): Promise<Comma
 
 	const terminalAssistant = (sessionFile: string): AssistantMessage | undefined => {
 		// A completed turn ends with an assistant entry; an interrupted one leaves a trailing
-		// toolResult/user entry (or an assistant with stopReason "toolUse"). Only accept the
-		// transcript when the active branch ends in a terminal assistant entry.
+		// toolResult/user entry (or an assistant with a non-terminal stopReason). Only accept
+		// the transcript when the active branch ends in a terminal assistant entry.
 		const last = readLastEntry(sessionFile);
-		if (!last || last.type !== "message") return undefined;
-		const message = (last as AssistantEntry).message;
-		if (!message || message.role !== "assistant") return undefined;
-		if (message.stopReason !== "stop") return undefined;
+		if (!last || !isAssistantEntry(last)) return undefined;
+		const message = last.message;
+		if (message.stopReason !== undefined && NON_TERMINAL_STOP_REASONS.has(message.stopReason)) return undefined;
 		return message;
 	};
 	while (Date.now() < deadline) {

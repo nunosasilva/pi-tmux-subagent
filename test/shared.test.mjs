@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 function findJiti() {
 	if (process.env.PI_JITI_PATH) return process.env.PI_JITI_PATH;
 	const releasesDir = join(homedir(), ".pi", "agent", "install", "releases");
-	const releases = readdirSync(releasesDir).sort().reverse();
+	const releases = readdirSync(releasesDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
 	for (const release of releases) {
 		const candidate = join(releasesDir, release, "node_modules", "jiti");
 		try {
@@ -156,6 +156,45 @@ test("pendingInbox ignores stale messages", withCleanup(async (dirs) => {
 	const fresh = join(inbox, "fresh.json");
 	writeFileSync(fresh, JSON.stringify({ message: "new", delivery: "auto" }));
 	assert.equal(shared.pendingInbox(dir), true);
+}));
+
+test("concurrent writers preserve both fields (probabilistic smoke test)", withCleanup(async (dirs) => {
+	const dir = tmpRunDir();
+	dirs.push(dir);
+	writeFileSync(join(dir, "metadata.json"), JSON.stringify(validMetadata(dir)));
+	const { spawn } = await import("node:child_process");
+	// Two workers, one writing name and the other error, overlapping. This is a
+	// probabilistic smoke test: a missing lock is only sometimes caught. The
+	// deterministic lock regression tests are the live-holder and no-owner-file tests.
+	const workerName = `
+		const { createJiti } = require(process.env.PI_JITI_PATH);
+		const jiti = createJiti(process.cwd() + "/test/x.mjs", { interopDefault: true });
+		(async () => {
+			const shared = await jiti.import("../shared.ts");
+			for (let i = 0; i < 60; i++) shared.updateMetadata(process.env.PI_TEST_DIR, { name: "n" + i });
+		})();
+	`;
+	const workerError = `
+		const { createJiti } = require(process.env.PI_JITI_PATH);
+		const jiti = createJiti(process.cwd() + "/test/x.mjs", { interopDefault: true });
+		(async () => {
+			const shared = await jiti.import("../shared.ts");
+			for (let i = 0; i < 60; i++) shared.updateMetadata(process.env.PI_TEST_DIR, { error: "e" + i });
+		})();
+	`;
+	const env = { ...process.env, PI_JITI_PATH: findJiti(), PI_TEST_DIR: dir };
+	const runWorker = (code) =>
+		new Promise((resolve, reject) => {
+			const child = spawn(process.execPath, ["-e", code], { env });
+			let stderr = "";
+			child.stderr.on("data", (chunk) => (stderr += chunk));
+			child.on("error", reject);
+			child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(stderr))));
+		});
+	await Promise.all([runWorker(workerName), runWorker(workerError)]);
+	const final = shared.readMetadata(dir);
+	assert.ok(final.name, "name should survive");
+	assert.ok(final.error, "error should survive");
 }));
 
 test("waitForRunShutdown returns true for an exited run", withCleanup(async (dirs) => {
