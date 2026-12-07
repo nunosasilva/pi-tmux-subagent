@@ -8,6 +8,7 @@ import {
 	readdirSync,
 	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -95,7 +96,7 @@ export function runHandle(runDir: string): string {
 }
 
 /**
- * How a run is hosted. "pane": a vertical (side-by-side) pane in the parent Pi session's
+ * How a run is hosted. "pane": a horizontal (stacked) pane in the parent Pi session's
  * tmux window, used when the parent runs inside tmux. "session": the original behavior,
  * one dedicated tmux session per run.
  */
@@ -112,17 +113,24 @@ export function isValidPaneId(id: unknown): id is string {
 	return typeof id === "string" && /^%[0-9]+$/.test(id);
 }
 
-/** True when the pane named by `paneId` still exists on the tmux server. */
+/**
+ * True when the pane named by `paneId` still exists on the tmux server.
+ * Checks membership in `list-panes` rather than `display-message`: tmux 3.6 exits 0
+ * for display-message against a dead or never-existed pane, printing nothing, so the
+ * status code alone is not a reliable "exists" signal.
+ */
 export function paneExists(paneId: unknown): boolean {
 	if (!isValidPaneId(paneId)) return false;
-	return spawnSync("tmux", ["display-message", "-p", "-t", paneId, "#{pane_id}"], { stdio: ["ignore", "ignore", "ignore"] }).status === 0;
+	const result = spawnSync("tmux", ["list-panes", "-a", "-F", "#{pane_id}"], { encoding: "utf8" });
+	if (result.error || result.status !== 0) return false;
+	return result.stdout.split("\n").some((line) => line.trim() === paneId);
 }
 
 /** Kill whatever is left of a run, then delete its directory. */
 function discardRun(runDir: string): void {
 	const metadata = readMetadata(runDir);
 	if (metadata) killRunProcess(metadata);
-	else {
+	else if (runMode() !== "pane") {
 		// Metadata is gone but the run may still exist; only a session-mode run is guessable here.
 		const session = tmuxSessionForHandle(basename(runDir));
 		if (tmuxSessionExists(session)) spawnSync("tmux", ["kill-session", "-t", session], { stdio: "ignore" });
@@ -144,6 +152,22 @@ export function runAlive(metadata: RunMetadata, sessions?: ReadonlySet<string>):
 	return (sessions ?? listTmuxSessions()).has(runTmuxSession(metadata));
 }
 
+/**
+ * The first live subagent pane for this session: the one the later subagents split beside.
+ * Pane layout is mixed on purpose: the first subagent stacks below the parent pane (-v);
+ * every later subagent is split -h beside that first pane.
+ */
+function firstAlivePane(parentSessionId: string | undefined): string | undefined {
+	if (!parentSessionId) return undefined;
+	// listRuns is sorted by createdAt ascending.
+	for (const run of listRuns(parentSessionId)) {
+		if (!isValidPaneId(run.paneId)) continue;
+		if (!paneExists(run.paneId)) continue;
+		return run.paneId;
+	}
+	return undefined;
+}
+
 /** Kill the process behind a run. Pane mode kills the pane; session mode kills the session. */
 export function killRunProcess(metadata: RunMetadata): void {
 	if (runMode() === "pane" && isValidPaneId(metadata.paneId)) {
@@ -163,10 +187,20 @@ export function readMetadata(runDir: string): RunMetadata | undefined {
 		const value: unknown = JSON.parse(readFileSync(metadataPath(runDir), "utf8"));
 		if (typeof value !== "object" || value === null) return undefined;
 		const metadata = value as Partial<RunMetadata>;
+		const validStates = new Set(["starting", "busy", "idle", "exited", "error"]);
 		if (
 			metadata.version !== 2 ||
 			(metadata.name !== undefined && !isValidRunName(metadata.name)) ||
-			typeof metadata.sessionFile !== "string"
+			typeof metadata.sessionFile !== "string" ||
+			typeof metadata.cwd !== "string" ||
+			typeof metadata.provider !== "string" ||
+			typeof metadata.model !== "string" ||
+			typeof metadata.thinking !== "string" ||
+			typeof metadata.state !== "string" ||
+			!validStates.has(metadata.state) ||
+			typeof metadata.hasStarted !== "boolean" ||
+			typeof metadata.createdAt !== "string" ||
+			typeof metadata.updatedAt !== "string"
 		) {
 			return undefined;
 		}
@@ -184,27 +218,49 @@ export function writeMetadata(metadata: RunMetadata): void {
 	renameSync(temporary, target);
 }
 
-export function updateMetadata(runDir: string, patch: Partial<RunMetadata>): RunMetadata | undefined {
-	const current = readMetadata(runDir);
-	if (!current) return undefined;
-	const next: RunMetadata = {
-		...current,
-		...patch,
-		version: 2,
-		runDir: current.runDir,
-		updatedAt: new Date().toISOString(),
-	};
-	writeMetadata(next);
-	return next;
+function withMetadataLock<T>(runDir: string, fn: () => T): T {
+	const lockDir = join(runDir, ".lock");
+	const deadline = Date.now() + 5000;
+	for (;;) {
+		try {
+			mkdirSync(lockDir);
+			break;
+		} catch {
+			if (Date.now() > deadline) throw new Error("Timed out acquiring metadata lock");
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+		}
+	}
+	try {
+		return fn();
+	} finally {
+		rmSync(lockDir, { recursive: true, force: true });
+	}
 }
 
-export async function waitForRunShutdown(runDir: string, timeoutMs = 2000): Promise<void> {
+export function updateMetadata(runDir: string, patch: Partial<RunMetadata>): RunMetadata | undefined {
+	return withMetadataLock(runDir, () => {
+		const current = readMetadata(runDir);
+		if (!current) return undefined;
+		const next: RunMetadata = {
+			...current,
+			...patch,
+			version: 2,
+			runDir: current.runDir,
+			updatedAt: new Date().toISOString(),
+		};
+		writeMetadata(next);
+		return next;
+	});
+}
+
+export async function waitForRunShutdown(runDir: string, timeoutMs = 2000): Promise<boolean> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
 		const metadata = readMetadata(runDir);
-		if (!metadata || metadata.state === "exited") return;
+		if (!metadata || metadata.state === "exited") return true;
 		await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 50));
 	}
+	return false;
 }
 
 export function removeRunDir(runDir: string): void {
@@ -284,13 +340,24 @@ export function tmuxUnavailableReason(): string | undefined {
 /** Start the child pi process for a run. `initialArgs` are only passed on first spawn. */
 export function launchRun(metadata: RunMetadata, initialArgs: string[] = []): void {
 	let launcher = "pi";
-	const testLauncher = join(metadata.cwd, "pi-test.sh");
-	try {
-		accessSync(testLauncher, constants.X_OK);
-		launcher = testLauncher;
-	} catch {
-		// Use the installed pi executable.
-	}
+	// TEMPORARY TEST-ONLY LAUNCHER — DISABLED BY DEFAULT.
+	//
+	// The original integration harness supported a child launched through an executable
+	// named pi-test.sh in the child's working directory (for example, to substitute the
+	// real pi executable with a local test script). That hook executes arbitrary code
+	// from the child's cwd, so it is intentionally commented out in this local fork.
+	//
+	// To use it for a testing run, restore the block below and remove this comment:
+	//
+	// const testLauncher = join(metadata.cwd, "pi-test.sh");
+	// try {
+	//   accessSync(testLauncher, constants.X_OK);
+	//   launcher = testLauncher;
+	// } catch {
+	//   // Use the installed pi executable.
+	// }
+	//
+	// Do NOT enable this outside a controlled test environment, and only in a cwd you trust.
 
 	const childArgs = [
 		"--session",
@@ -306,33 +373,40 @@ export function launchRun(metadata: RunMetadata, initialArgs: string[] = []): vo
 	];
 
 	if (runMode() === "pane") {
-		// Pane mode: the parent is already inside tmux, so open the child as a side-by-side
-		// ("vertical") pane in the current window. -d keeps focus on the parent pane.
-		const result = spawnSync(
-			"tmux",
-			[
-				"split-window",
-				"-h",
-				"-d",
-				"-P",
-				"-F",
-				"#{pane_id}",
-				"-c",
-				metadata.cwd,
-				"--",
-				"env",
-				`PI_SUBAGENT_RUN_DIR=${metadata.runDir}`,
-				launcher,
-				...childArgs,
-			],
-			{ encoding: "utf8" },
-		);
+		// Pane mode: the parent is already inside tmux. The first subagent stacks below
+		// the parent pane (-v); every later subagent splits -h beside that first pane.
+		const beside = firstAlivePane(metadata.parentSessionId);
+		const args = [
+			"split-window",
+			beside ? "-h" : "-v",
+			"-d",
+			"-P",
+			"-F",
+			"#{pane_id}",
+			...(beside ? ["-t", beside] : []),
+			"-c",
+			metadata.cwd,
+			"--",
+			"env",
+			`PI_SUBAGENT_RUN_DIR=${metadata.runDir}`,
+			launcher,
+			...childArgs,
+		];
+		const result = spawnSync("tmux", args, { encoding: "utf8" });
 		if (result.error) throw new Error(result.error.message);
 		if (result.status !== 0) throw new Error(result.stderr.trim() || "Failed to create tmux pane");
 		const paneId = result.stdout.trim();
-		if (!isValidPaneId(paneId)) throw new Error(`tmux returned unexpected pane id: ${JSON.stringify(paneId)}`);
+		if (!isValidPaneId(paneId)) {
+			// Best effort: the pane may exist even though the id is unusable.
+			spawnSync("tmux", ["kill-pane", "-t", paneId], { stdio: "ignore" });
+			throw new Error(`tmux returned unexpected pane id: ${JSON.stringify(paneId)}`);
+		}
 		const updated = updateMetadata(metadata.runDir, { paneId });
-		if (updated) Object.assign(metadata, updated);
+		if (!updated) {
+			spawnSync("tmux", ["kill-pane", "-t", paneId], { stdio: "ignore" });
+			throw new Error("Could not record pane id in metadata");
+		}
+		Object.assign(metadata, updated);
 		return;
 	}
 
@@ -362,12 +436,7 @@ export function launchRun(metadata: RunMetadata, initialArgs: string[] = []): vo
 }
 
 export function effectiveRunState(metadata: RunMetadata, sessions?: ReadonlySet<string>): RunState {
-	if (
-		(metadata.state === "starting" || metadata.state === "busy" || metadata.state === "idle") &&
-		!runAlive(metadata, sessions)
-	) {
-		return "exited";
-	}
+	if (metadata.state !== "exited" && !runAlive(metadata, sessions)) return "exited";
 	return metadata.state;
 }
 
@@ -382,7 +451,7 @@ export function listRuns(parentSessionId?: string): RunMetadata[] {
 		if (parentSessionId && metadata.parentSessionId !== parentSessionId) continue;
 		runs.push(metadata);
 	}
-	return runs.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+	return runs.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.runDir.localeCompare(b.runDir));
 }
 
 function isSessionEntry(value: unknown): value is SessionEntry {
@@ -442,4 +511,20 @@ export function assistantText(message: AssistantMessage): string {
 		if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
 	}
 	return parts.join("\n").trim() || message.errorMessage || "(no response text)";
+}
+
+/** True when the inbox holds a message that was written recently (not a stale leftover). */
+export function pendingInbox(runDir: string, maxAgeMs = 60_000): boolean {
+	const dir = inboxDir(runDir);
+	if (!existsSync(dir)) return false;
+	const now = Date.now();
+	for (const file of readdirSync(dir)) {
+		if (!file.endsWith(".json")) continue;
+		try {
+			if (now - statSync(join(dir, file)).mtimeMs <= maxAgeMs) return true;
+		} catch {
+			// Ignore files that vanished mid-scan.
+		}
+	}
+	return false;
 }

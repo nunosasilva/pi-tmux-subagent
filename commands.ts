@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -10,6 +10,7 @@ import {
 	launchRun,
 	listRuns,
 	listTmuxSessions,
+	pendingInbox,
 	readLatestAssistant,
 	readMetadata,
 	removeRunDir,
@@ -65,7 +66,7 @@ function usage(): never {
 
 function valueAfter(args: string[], index: number, option: string): string {
 	const value = args[index + 1];
-	if (!value || value.startsWith("--")) fail(`${option} requires a value`);
+	if (value === undefined) fail(`${option} requires a value`);
 	return value;
 }
 
@@ -214,24 +215,31 @@ function spawnSubagent(args: string[], context: CommandContext): string {
 	try {
 		launchRun(metadata, initialArgs);
 	} catch (error) {
-		removeRunDir(runDir);
+		// Keep the run dir (with the error recorded) so the failure is inspectable; the
+		// transcript is empty but the metadata explains what happened.
+		const message = error instanceof Error ? error.message : String(error);
+		updateMetadata(runDir, { state: "error", error: message });
 		throw error;
 	}
 
 	const attach = runMode() === "pane" && metadata.paneId
 		? `Show in current window\nAttach: tmux select-pane -t ${metadata.paneId}`
 		: `Attach: tmux attach -t ${runTmuxSession(metadata)}`;
-	return `Spawned ${runDisplayName(metadata)}\nState: busy\n${attach}\n`;
+	return `Spawned ${runDisplayName(metadata)}\nState: starting\n${attach}\n`;
 }
 
 function statusSubagent(args: string[]): string {
 	if (args.length !== 1) usage();
 	const metadata = getRun(args[0]);
 	const error = metadata.error ? `\nError: ${metadata.error}` : "";
-	const attach = runMode() === "pane" && metadata.paneId
-		? `Attach: tmux select-pane -t ${metadata.paneId}`
-		: `Attach: tmux attach -t ${runTmuxSession(metadata)}`;
-	return `${runDisplayName(metadata)}: ${effectiveRunState(metadata)} (${metadata.provider}/${metadata.model}, ${metadata.thinking})${error}\n${attach}\n`;
+	const state = effectiveRunState(metadata);
+	const attach =
+		state === "exited"
+			? ""
+			: runMode() === "pane" && metadata.paneId
+				? `Attach: tmux select-pane -t ${metadata.paneId}`
+				: `Attach: tmux attach -t ${runTmuxSession(metadata)}`;
+	return `${runDisplayName(metadata)}: ${state} (${metadata.provider}/${metadata.model}, ${metadata.thinking})${error}\n${attach}\n`;
 }
 
 function renameSubagent(args: string[]): string {
@@ -248,7 +256,16 @@ function sendSubagent(args: string[]): string {
 	if (!handle) usage();
 	let followUp = false;
 	const messageParts: string[] = [];
+	let literal = false;
 	for (const arg of args) {
+		if (literal) {
+			messageParts.push(arg);
+			continue;
+		}
+		if (arg === "--") {
+			literal = true;
+			continue;
+		}
 		if (arg === "--follow-up") followUp = true;
 		else if (arg.startsWith("--")) fail(`Unknown send argument: ${arg}`);
 		else messageParts.push(arg);
@@ -306,12 +323,18 @@ async function waitSubagent(args: string[], signal?: AbortSignal): Promise<Comma
 
 	while (Date.now() < deadline) {
 		const metadata = getRun(handle);
-		const pending = existsSync(inboxDir(metadata.runDir))
-			? readdirSync(inboxDir(metadata.runDir)).some((file) => file.endsWith(".json"))
-			: false;
+		const pending = pendingInbox(metadata.runDir);
 		const state = effectiveRunState(metadata);
+		// Check the transcript first: a child that finished and exited still holds a valid answer.
+		if (state === "exited") {
+			const message = readLatestAssistant(metadata.sessionFile);
+			if (message) {
+				const broken = message.stopReason === "error" || message.stopReason === "aborted";
+				return { output: `${handle} finished\n\n${assistantText(message)}\n`, ok: !broken };
+			}
+			fail(`${handle} exited before finishing`);
+		}
 		if (state === "error") fail(metadata.error || `${handle} failed`);
-		if (state === "exited") fail(`${handle} exited before finishing`);
 		if (metadata.hasStarted && state === "idle" && !pending) {
 			const message = readLatestAssistant(metadata.sessionFile);
 			if (!message) fail(`${handle} finished without an assistant response`);
@@ -329,16 +352,25 @@ async function stopSubagent(args: string[]): Promise<string> {
 	const metadata = getRun(args[0]);
 	const wasRunning = runAlive(metadata);
 	killRunProcess(metadata);
-	if (wasRunning) await waitForRunShutdown(metadata.runDir);
+	if (wasRunning) {
+		const shutDown = await waitForRunShutdown(metadata.runDir);
+		if (!shutDown) {
+			// The child may still be writing; keep the run dir and say so.
+			return `Stopped ${runDisplayName(metadata)} (still shutting down; run dir kept)\n`;
+		}
+	}
 	removeRunDir(metadata.runDir);
 	return `Stopped ${runDisplayName(metadata)}\n`;
 }
 
 function listSubagents(args: string[], context: CommandContext): string {
 	if (args.length !== 0) usage();
-	const runs = listRuns(context.sessionId);
-	if (runs.length === 0) return "No subagents\n";
 	const sessions = runMode() === "pane" ? undefined : listTmuxSessions();
+	const runs = listRuns(context.sessionId).filter((metadata) => {
+		// Dead runs are not interesting: they stay dead and are not listed as active.
+		return effectiveRunState(metadata, sessions) !== "exited";
+	});
+	if (runs.length === 0) return "No subagents\n";
 	return runs
 		.map((metadata) => {
 			const state = effectiveRunState(metadata, sessions);

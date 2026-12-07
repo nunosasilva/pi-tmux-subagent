@@ -150,7 +150,7 @@ function buildArgv(params: SubagentToolParams): string[] {
 			return [...argv, params.handle, params.name];
 		case "send":
 			if (!params.handle || !params.message) throw new Error("send requires handle and message");
-			return [...argv, params.handle, ...(params.followUp ? ["--follow-up"] : []), params.message];
+			return [...argv, params.handle, ...(params.followUp ? ["--follow-up"] : []), "--", params.message];
 		case "wait":
 			if (!params.handle) throw new Error("wait requires a handle");
 			return [...argv, params.handle, ...(params.timeoutSeconds != null ? ["--timeout", String(params.timeoutSeconds)] : [])];
@@ -280,7 +280,10 @@ export default function subagentExtension(pi: ExtensionAPI) {
 				const reachable = ["codemode", "tool_search"].some((name) =>
 					pi.getAllTools().some((tool) => tool.name === name),
 				);
-				if (!reachable) pi.setActiveTools([...pi.getActiveTools(), subagentTool.name]);
+				if (!reachable) {
+					const active = pi.getActiveTools();
+					if (!active.includes(subagentTool.name)) pi.setActiveTools([...active, subagentTool.name]);
+				}
 			});
 		}
 
@@ -316,6 +319,14 @@ export default function subagentExtension(pi: ExtensionAPI) {
 
 		pi.on("session_start", (_event, ctx) => {
 			pruneOrphanRuns(ctx.sessionManager.getSessionId());
+			// Sanity pass: any run this session owns that is not alive is dead and stays dead.
+			// Normalize the recorded state so it shows as "exited" (or "error"), never as
+			// "starting"/"busy" with a stale pane id, and never gets relaunched below.
+			for (const run of listRuns(ctx.sessionManager.getSessionId())) {
+				if (runAlive(run)) continue;
+				if (run.state !== "starting" && run.state !== "busy" && run.state !== "idle") continue;
+				updateMetadata(run.runDir, { state: "exited", suspended: undefined, error: undefined });
+			}
 			// Relaunch children that were suspended when this session was last quit or switched away from.
 			for (const run of listRuns(ctx.sessionManager.getSessionId())) {
 				if (!run.suspended || runAlive(run)) continue;
@@ -323,12 +334,16 @@ export default function subagentExtension(pi: ExtensionAPI) {
 					removeRunDir(run.runDir);
 					continue;
 				}
-				const starting = updateMetadata(run.runDir, { state: "starting", error: undefined }) ?? run;
+				// Clear the suspended marker: the child is now being relaunched and will keep
+			// running independently, not pending another suspend/resume cycle.
+			const starting = updateMetadata(run.runDir, { state: "starting", suspended: undefined, error: undefined }) ?? run;
 				try {
 					launchRun(starting);
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
-					updateMetadata(run.runDir, { state: "error", error: message });
+					// Keep the suspended marker: the child was never relaunched, so a later
+					// shutdown must suspend (and retry) rather than kill and delete it.
+					updateMetadata(run.runDir, { state: "error", error: message, suspended: true });
 					if (ctx.hasUI) ctx.ui.notify(`Could not resume subagent ${runDisplayName(run)}: ${message}`, "error");
 				}
 			}
@@ -336,6 +351,7 @@ export default function subagentExtension(pi: ExtensionAPI) {
 			if (!ctx.hasUI) return;
 			widgetContext = ctx;
 			refreshWidget();
+			if (widgetTimer) clearInterval(widgetTimer);
 			widgetTimer = setInterval(refreshWidget, 1000);
 			widgetTimer.unref();
 		});
@@ -344,21 +360,31 @@ export default function subagentExtension(pi: ExtensionAPI) {
 			if (widgetTimer) clearInterval(widgetTimer);
 			widgetTimer = undefined;
 			widgetContext = undefined;
-			ctx.ui.setWidget("subagents", undefined);
+			if (ctx.hasUI) ctx.ui.setWidget("subagents", undefined);
 			if (event.reason === "reload") return;
-			// Suspend running children: stop the process but keep transcript and metadata so resuming this
-			// session relaunches them. Children that already exited on their own are discarded.
+			// Kill-on-quit is opt-in (PI_SUBAGENT_KILL_ON_QUIT=1): kill every child and drop its run dir,
+			// instead of suspending for a later resume. Default is suspend + resume.
+			const killOnQuit = process.env.PI_SUBAGENT_KILL_ON_QUIT?.trim() === "1";
 			const stopping: string[] = [];
 			for (const run of listRuns(ctx.sessionManager.getSessionId())) {
 				if (!runAlive(run)) {
 					if (!run.suspended) removeRunDir(run.runDir);
 					continue;
 				}
-				updateMetadata(run.runDir, { suspended: true });
+				if (!killOnQuit) {
+					updateMetadata(run.runDir, { suspended: true });
+				}
 				killRunProcess(run);
 				stopping.push(run.runDir);
 			}
-			await Promise.all(stopping.map((dir) => waitForRunShutdown(dir)));
+			const shutdowns = await Promise.all(stopping.map((dir) => waitForRunShutdown(dir)));
+			if (killOnQuit) {
+				// Only drop the run dir once the child has actually shut down; a slow-dying
+				// child keeps its transcript.
+				for (let i = 0; i < stopping.length; i++) {
+					if (shutdowns[i]) removeRunDir(stopping[i]);
+				}
+			}
 		});
 		return;
 	}
@@ -413,11 +439,13 @@ export default function subagentExtension(pi: ExtensionAPI) {
 					}
 					unlinkSync(path);
 				} catch (error) {
+					// Leave the file in place so the message is not silently lost; the
+					// next tick retries it. Record the failure and move on to the rest.
 					updateMetadata(runDir, {
 						state: currentContext.isIdle() ? "idle" : "busy",
 						error: error instanceof Error ? error.message : String(error),
 					});
-					return;
+					continue;
 				}
 			}
 		} finally {
