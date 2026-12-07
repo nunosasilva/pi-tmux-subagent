@@ -1,6 +1,13 @@
 # pi-tmux-subagent
 
-Forked from [badlogic/pi-subagent](https://github.com/badlogic/pi-subagent). Observable, persistent Pi subagents for independent reviews, investigations, and delegated implementation. Each one runs in its own tmux session with a dedicated Pi session, so you can watch it work, steer it, wait for its result, or attach to its terminal.
+Forked from [badlogic/pi-subagent](https://github.com/badlogic/pi-subagent).
+Observable, persistent Pi subagents for independent reviews, investigations,
+and delegated implementation. Each one runs in its own tmux session with a
+dedicated Pi session, so you can watch it work, steer it, wait for its
+result, or attach to its terminal.
+
+This version will spawn the subagents in a tmux pane.
+Also adds some tests.
 
 ## Requirements
 
@@ -13,11 +20,8 @@ Runs live under `~/.pi/agent/subagents` and are only listed by the session that 
 
 ## Install
 
-```sh
-pi install npm:@jalaxy33/pi-tmux-subagent
-# or from source
-pi install git:github.com/jalaxy33/pi-tmux-subagent
-```
+git clone the repo to .
+pi install ./pi-tmux-subagent
 
 Run `/reload` in an existing Pi session. The extension registers the `subagent` tool and its skill; there is no symlink to create and no `PATH` entry to add. The checkout also contains `subagent.ts`, which offers the same commands as a CLI for scripts.
 
