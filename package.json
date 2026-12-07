@@ -1,6 +1,6 @@
 {
   "name": "pi-tmux-subagent",
-  "version": "0.3.0",
+  "version": "0.9.0",
   "description": "Observable Pi subagents in their own tmux sessions, or as horizontal panes in the parent tmux window.",
   "keywords": [
     "pi-package",
@@ -11,7 +11,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jalaxy33/pi-tmux-subagent.git"
+    "url": "git+https://github.com/nunosasilva/pi-tmux-subagent.git"
   },
   "type": "module",
   "bin": {
