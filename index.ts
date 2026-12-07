@@ -324,8 +324,10 @@ export default function subagentExtension(pi: ExtensionAPI) {
 			// "starting"/"busy" with a stale pane id, and never gets relaunched below.
 			for (const run of listRuns(ctx.sessionManager.getSessionId())) {
 				if (runAlive(run)) continue;
+				// Suspended runs are relaunched below; leave the marker alone.
+				if (run.suspended) continue;
 				if (run.state !== "starting" && run.state !== "busy" && run.state !== "idle") continue;
-				updateMetadata(run.runDir, { state: "exited", suspended: undefined, error: undefined });
+				updateMetadata(run.runDir, { state: "exited", error: undefined });
 			}
 			// Relaunch children that were suspended when this session was last quit or switched away from.
 			for (const run of listRuns(ctx.sessionManager.getSessionId())) {
@@ -380,9 +382,10 @@ export default function subagentExtension(pi: ExtensionAPI) {
 			const shutdowns = await Promise.all(stopping.map((dir) => waitForRunShutdown(dir)));
 			if (killOnQuit) {
 				// Only drop the run dir once the child has actually shut down; a slow-dying
-				// child keeps its transcript.
+				// child keeps its transcript and is marked so it stays inspectable.
 				for (let i = 0; i < stopping.length; i++) {
 					if (shutdowns[i]) removeRunDir(stopping[i]);
+					else updateMetadata(stopping[i], { state: "error", error: "Child did not shut down in time" });
 				}
 			}
 		});
@@ -465,7 +468,11 @@ export default function subagentExtension(pi: ExtensionAPI) {
 		});
 		syncSessionName();
 		if (!timer) {
-			timer = setInterval(() => void processInbox(), 250);
+			timer = setInterval(() => {
+				void processInbox().catch(() => {
+					// A failed tick must not become an unhandled rejection that kills the child.
+				});
+			}, 250);
 			timer.unref();
 		}
 		void processInbox();

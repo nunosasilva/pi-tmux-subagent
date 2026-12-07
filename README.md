@@ -34,9 +34,9 @@ Ask for a subagent in plain language:
 
 ## Pane mode: subagents beside the parent
 
-When the Pi session that spawns a subagent is running inside tmux (i.e. `$TMUX` is set), the subagent runs as a vertical (side-by-side) pane in the parent's tmux window instead of in a dedicated tmux session. This makes the whole run visible next to the parent with no extra `tmux attach` step.
+When the Pi session that spawns a subagent is running inside tmux (i.e. `$TMUX` is set), the subagent runs in the parent's tmux window instead of in a dedicated tmux session: the first subagent is stacked below the parent pane, and each later subagent is split side-by-side beside that first pane (a mixed layout). This makes the whole run visible next to the parent with no extra `tmux attach` step.
 
-- The pane is created with `tmux split-window -h -d`, keeping focus on the parent pane.
+- The first pane is created with `tmux split-window -v -d` and keeps focus on the parent pane. Later panes are created with `tmux split-window -h -d -t <first subagent pane>`, so the subagent row sits below the parent and grows sideways with each new subagent.
 - `/subagent` selects the pane and focuses it (no TUI suspension); outside tmux, attach behaves as before.
 - `stop` kills the pane; suspend/resume and orphan pruning work the same as in session mode.
 - The parent session is the tmux session, so panes inherit its size and any tmux layout the user has chosen.
@@ -61,10 +61,20 @@ Put the setting in one of these, highest precedence first:
 
 `/subagent config` prints the value in effect and where it came from. A missing file means the default; an unreadable one is reported once and ignored. The extension reads this file itself and never writes to Pi's `settings.json`.
 
+## Quit and resume
+
+By default, a subagent is **suspended** when the parent Pi session quits (its tmux process is killed but its transcript and metadata are kept) and **relaunched** when that session is resumed. Dead children are cleaned up at session start: any run whose parent is this session and whose pane/session is no longer alive is normalized to `exited` and no longer listed or relaunched.
+
+To instead hard-kill every child on quit and delete its run dir/transcript, set:
+
+```sh
+PI_SUBAGENT_KILL_ON_QUIT=1
+```
+
 ## Pane-mode notes
 
 - Panes are child processes of the tmux session, not of the parent tmux client: if the parent client detaches or the server restarts, the panes survive as long as the tmux session does.
-- In pane mode, `list`, `status` and the widget report state from the pane's existence (`tmux display-message`) instead of `list-sessions`.
+- In pane mode, `list`, `status` and the widget report state from the pane's existence (`tmux list-panes -a -F #{pane_id}`) instead of `list-sessions`.
 - Pane ids (`%12`) are tracked in `metadata.json` (`paneId`, added in v0.3.0). Older metadata without a `paneId` is treated as a session-mode run.
 
 A deferred tool needs `codemode` or `tool_search` in the session to be reachable. When neither is available, the extension activates the tool at session start, so the tool never becomes uncallable. To declare it for a single session without editing the file, start Pi with `pi --tools +subagent`. `/subagent` and the run widget work the same either way, and the skill explains both call styles.

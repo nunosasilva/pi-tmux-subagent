@@ -41,5 +41,8 @@
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*",
     "typebox": "*"
+  },
+  "scripts": {
+    "test": "node --test test/shared.test.mjs"
   }
 }

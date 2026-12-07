@@ -81,5 +81,5 @@ Explicitly stop every subagent when it is no longer needed; do not leave complet
 
 The interactive `/subagent` command lists active subagents spawned by the current Pi session.
 
-- If the parent runs inside tmux (default, when `$TMUX` is set), the subagent lives in a vertical side-by-side pane of the parent's tmux window. Selecting one focuses that pane; no TUI suspension or attach step is needed. `PI_SUBAGENT_MODE=session` restores separate tmux sessions and the attach/switch-client behavior.
+- If the parent runs inside tmux (default, when `$TMUX` is set), the subagent lives in the parent's tmux window: the first one is split below the parent pane, and each later one is split side-by-side beside that first pane. Selecting one focuses that pane; no TUI suspension or attach step is needed. `PI_SUBAGENT_MODE=session` restores separate tmux sessions and the attach/switch-client behavior.
 - Otherwise a subagent runs in its own tmux session. Selecting one suspends the current Pi TUI and attaches to its tmux session; detaching returns to the parent Pi. When the parent already runs inside tmux (session mode), selection switches the current tmux client instead.

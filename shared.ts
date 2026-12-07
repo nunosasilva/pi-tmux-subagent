@@ -1,7 +1,5 @@
 import { spawnSync } from "node:child_process";
 import {
-	accessSync,
-	constants,
 	existsSync,
 	mkdirSync,
 	readFileSync,
@@ -182,12 +180,13 @@ export function runDisplayName(metadata: RunMetadata): string {
 	return metadata.name ? `${metadata.name} (${handle})` : handle;
 }
 
+const VALID_STATES = new Set(["starting", "busy", "idle", "exited", "error"]);
+
 export function readMetadata(runDir: string): RunMetadata | undefined {
 	try {
 		const value: unknown = JSON.parse(readFileSync(metadataPath(runDir), "utf8"));
 		if (typeof value !== "object" || value === null) return undefined;
 		const metadata = value as Partial<RunMetadata>;
-		const validStates = new Set(["starting", "busy", "idle", "exited", "error"]);
 		if (
 			metadata.version !== 2 ||
 			(metadata.name !== undefined && !isValidRunName(metadata.name)) ||
@@ -197,7 +196,7 @@ export function readMetadata(runDir: string): RunMetadata | undefined {
 			typeof metadata.model !== "string" ||
 			typeof metadata.thinking !== "string" ||
 			typeof metadata.state !== "string" ||
-			!validStates.has(metadata.state) ||
+			!VALID_STATES.has(metadata.state) ||
 			typeof metadata.hasStarted !== "boolean" ||
 			typeof metadata.createdAt !== "string" ||
 			typeof metadata.updatedAt !== "string"
@@ -218,16 +217,44 @@ export function writeMetadata(metadata: RunMetadata): void {
 	renameSync(temporary, target);
 }
 
+const LOCK_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+const LOCK_STALE_MS = 3000;
+
+function isProcessAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
 function withMetadataLock<T>(runDir: string, fn: () => T): T {
 	const lockDir = join(runDir, ".lock");
 	const deadline = Date.now() + 5000;
 	for (;;) {
 		try {
 			mkdirSync(lockDir);
+			writeFileSync(join(lockDir, "owner"), `${process.pid} ${Date.now()}`, { mode: 0o600 });
 			break;
-		} catch {
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			// A stale lock (owner died mid-write, or older than LOCK_STALE_MS) is broken.
+			try {
+				const [pidText, mtimeText] = readFileSync(join(lockDir, "owner"), "utf8").trim().split(" ");
+				const pid = Number(pidText);
+				const ownerMtime = Number(mtimeText);
+				if (!isProcessAlive(pid) || Date.now() - ownerMtime > LOCK_STALE_MS) {
+					rmSync(lockDir, { recursive: true, force: true });
+					continue;
+				}
+			} catch {
+				// Owner file unreadable: treat the lock as stale.
+				rmSync(lockDir, { recursive: true, force: true });
+				continue;
+			}
 			if (Date.now() > deadline) throw new Error("Timed out acquiring metadata lock");
-			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+			Atomics.wait(LOCK_WAIT_BUFFER, 0, 0, 10);
 		}
 	}
 	try {
@@ -397,16 +424,18 @@ export function launchRun(metadata: RunMetadata, initialArgs: string[] = []): vo
 		if (result.status !== 0) throw new Error(result.stderr.trim() || "Failed to create tmux pane");
 		const paneId = result.stdout.trim();
 		if (!isValidPaneId(paneId)) {
-			// Best effort: the pane may exist even though the id is unusable.
-			spawnSync("tmux", ["kill-pane", "-t", paneId], { stdio: "ignore" });
+			// The id is unusable; do not guess a target. A leaked pane is recoverable,
+			// a wrong-pane kill is not.
 			throw new Error(`tmux returned unexpected pane id: ${JSON.stringify(paneId)}`);
 		}
-		const updated = updateMetadata(metadata.runDir, { paneId });
-		if (!updated) {
+		try {
+			const updated = updateMetadata(metadata.runDir, { paneId });
+			if (!updated) throw new Error("metadata update failed");
+			Object.assign(metadata, updated);
+		} catch (error) {
 			spawnSync("tmux", ["kill-pane", "-t", paneId], { stdio: "ignore" });
-			throw new Error("Could not record pane id in metadata");
+			throw error instanceof Error ? error : new Error(String(error));
 		}
-		Object.assign(metadata, updated);
 		return;
 	}
 
@@ -436,7 +465,12 @@ export function launchRun(metadata: RunMetadata, initialArgs: string[] = []): vo
 }
 
 export function effectiveRunState(metadata: RunMetadata, sessions?: ReadonlySet<string>): RunState {
-	if (metadata.state !== "exited" && !runAlive(metadata, sessions)) return "exited";
+	if (
+		(metadata.state === "starting" || metadata.state === "busy" || metadata.state === "idle") &&
+		!runAlive(metadata, sessions)
+	) {
+		return "exited";
+	}
 	return metadata.state;
 }
 
@@ -513,8 +547,14 @@ export function assistantText(message: AssistantMessage): string {
 	return parts.join("\n").trim() || message.errorMessage || "(no response text)";
 }
 
-/** True when the inbox holds a message that was written recently (not a stale leftover). */
-export function pendingInbox(runDir: string, maxAgeMs = 60_000): boolean {
+/**
+ * True when the inbox holds a message that was written recently (not a stale leftover).
+ * The bound encodes "the child is really not running": a message older than this is
+ * treated as undelivered and ignored by wait, so a finished transcript is not blocked.
+ */
+export const PENDING_INBOX_MAX_AGE_MS = 60_000;
+
+export function pendingInbox(runDir: string, maxAgeMs = PENDING_INBOX_MAX_AGE_MS): boolean {
 	const dir = inboxDir(runDir);
 	if (!existsSync(dir)) return false;
 	const now = Date.now();
