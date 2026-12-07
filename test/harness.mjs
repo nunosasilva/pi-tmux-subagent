@@ -9,7 +9,12 @@ const require = createRequire(import.meta.url);
 export function findJiti() {
 	if (process.env.PI_JITI_PATH) return process.env.PI_JITI_PATH;
 	const releasesDir = join(homedir(), ".pi", "agent", "install", "releases");
-	const releases = readdirSync(releasesDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+	let releases;
+	try {
+		releases = readdirSync(releasesDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+	} catch {
+		throw new Error("jiti not found in any installed pi release; set PI_JITI_PATH");
+	}
 	for (const release of releases) {
 		const candidate = join(releasesDir, release, "node_modules", "jiti");
 		try {
@@ -34,14 +39,20 @@ export function resolvePi() {
 		const { spawnSync } = require("node:child_process");
 		const probe = spawnSync("pi", ["--version"], { encoding: "utf8" });
 		if (probe.status === 0) {
-			const types = findPiTypes();
-			return { bin: "pi", version: probe.stdout.trim(), typesPath: types?.path, typesVersion: types?.version };
+			const version = probe.stdout.trim();
+			const types = findPiTypes(version);
+			return { bin: "pi", version, typesPath: types?.path, typesVersion: types?.version };
 		}
 	} catch {
 		// Fall through to the release directory.
 	}
 	const releasesDir = join(homedir(), ".pi", "agent", "install", "releases");
-	const releases = readdirSync(releasesDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+	let releases;
+	try {
+		releases = readdirSync(releasesDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+	} catch {
+		return undefined;
+	}
 	for (const release of releases) {
 		const bin = join(releasesDir, release, "node_modules", ".bin", "pi");
 		try {
@@ -78,11 +89,19 @@ export function findPiRelease() {
 	return undefined;
 }
 
-export function findPiTypes() {
-	// The installed pi ships its types under the release directory.
+export function findPiTypes(preferredVersion) {
+	// The installed pi ships its types under the release directory. Prefer the exact version.
 	const releasesDir = join(homedir(), ".pi", "agent", "install", "releases");
-	const releases = readdirSync(releasesDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-	for (const release of releases) {
+	let releases;
+	try {
+		releases = readdirSync(releasesDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+	} catch {
+		return undefined;
+	}
+	const ordered = preferredVersion
+		? [preferredVersion, ...releases.filter((release) => release !== preferredVersion)]
+		: releases;
+	for (const release of ordered) {
 		const types = join(releasesDir, release, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "core", "extensions", "types.d.ts");
 		if (require("node:fs").existsSync(types)) return { path: types, version: release };
 	}
