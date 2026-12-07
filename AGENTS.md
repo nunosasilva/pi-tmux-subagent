@@ -49,7 +49,6 @@ Node on this box (v22.22.1) cannot strip TypeScript, which is why jiti is used. 
 - No build step. No TypeScript compile for tests. No external test framework.
 - Tests never touch the developer's real run data (`PI_CODING_AGENT_DIR` is pointed at a temp dir) or the real tmux server (`TMUX_TMPDIR` is pointed at a temp dir).
 - Tests never spawn a real pi process. They exercise the extension's own logic against synthetic data.
-- Commits are local by default; the user pushes. Git identity is set locally (`fork <fork@local>`) — do not use `--global`.
 - The repo is public on GitHub; do not commit secrets, tokens, or anything from `~/.pi/agent`.
 
 ## Handoff
