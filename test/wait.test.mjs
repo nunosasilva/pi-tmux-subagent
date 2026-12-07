@@ -116,6 +116,25 @@ test("wait: a user message after the assistant rejects", async () => {
 	rmSync(sessionFile, { force: true });
 });
 
+test("wait: aborted turn returns ok:false with the text", async () => {
+	const sessionFile = join(tmpdir(), `pi-subagent-test-session-${process.pid}.jsonl`);
+	writeFileSync(sessionFile, sessionFileWith(3, [
+		sessionEntry("u1", null, "message", userMessage("task")),
+		sessionEntry("a1", "u1", "message", assistantMessage("aborted", "aborted")),
+	]));
+	const result = await wait("ggg777", sessionFile);
+	assert.equal(result.ok, false, result.output);
+	assert.match(result.output, /aborted/);
+	rmSync(sessionFile, { force: true });
+});
+
+test("wait: missing session file on the exited path is rejected", async () => {
+	const sessionFile = join(tmpdir(), `pi-subagent-test-session-${process.pid}-missing.jsonl`);
+	const result = await wait("hhh888", sessionFile);
+	assert.equal(result.ok, false, result.output);
+	assert.match(result.output, /exited before finishing/);
+});
+
 test("wait: bad handle throws Invalid subagent handle", async () => {
 	await withAgentDir(async () => {
 		const context = { sessionId: "parent", sessionFile: "/dev/null", cwd: "/tmp" };

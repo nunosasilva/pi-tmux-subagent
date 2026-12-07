@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
 import {
+	closeSync,
 	existsSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
+	readSync,
 	readdirSync,
 	renameSync,
 	rmSync,
@@ -317,6 +320,10 @@ export function updateMetadata(runDir: string, patch: Partial<RunMetadata>): Run
 	for (const key of Object.keys(patch)) {
 		if (!PATCHABLE_KEYS.has(key)) throw new Error(`Unknown metadata field: ${key}`);
 	}
+	const REQUIRED_KEYS = ["state", "hasStarted", "sessionFile", "cwd", "provider", "model", "thinking"];
+	for (const key of REQUIRED_KEYS) {
+		if (patch[key] === undefined && key in patch) throw new Error(`${key} must not be undefined`);
+	}
 	if (patch.state !== undefined && !VALID_STATES.has(patch.state)) {
 		throw new Error(`Invalid state: ${patch.state}`);
 	}
@@ -571,12 +578,12 @@ export function isAssistantEntry(entry: SessionEntry): entry is AssistantEntry {
 	return (entry.message as Record<string, unknown>).role === "assistant";
 }
 
-export function readLastEntry(sessionFile: string): SessionEntry | undefined {
+function parseSessionEntries(sessionFile: string): SessionEntry[] {
 	let content: string;
 	try {
 		content = readFileSync(sessionFile, "utf8");
 	} catch {
-		return undefined;
+		return [];
 	}
 	const entries: SessionEntry[] = [];
 	for (const line of content.split("\n")) {
@@ -588,7 +595,7 @@ export function readLastEntry(sessionFile: string): SessionEntry | undefined {
 			// The final JSONL record may still be in the process of being appended.
 		}
 	}
-	return activeBranch(entries).at(-1);
+	return activeBranch(entries);
 }
 
 /**
@@ -597,23 +604,7 @@ export function readLastEntry(sessionFile: string): SessionEntry | undefined {
  * a trailing user/toolResult/bashExecution means the turn was interrupted.
  */
 export function readLastMessageEntry(sessionFile: string): SessionEntry | undefined {
-	let content: string;
-	try {
-		content = readFileSync(sessionFile, "utf8");
-	} catch {
-		return undefined;
-	}
-	const entries: SessionEntry[] = [];
-	for (const line of content.split("\n")) {
-		if (!line.trim()) continue;
-		try {
-			const value: unknown = JSON.parse(line);
-			if (isSessionEntry(value)) entries.push(value);
-		} catch {
-			// The final JSONL record may still be in the process of being appended.
-		}
-	}
-	const branch = activeBranch(entries);
+	const branch = parseSessionEntries(sessionFile);
 	for (let i = branch.length - 1; i >= 0; i--) {
 		if (branch[i].type === "message") return branch[i];
 	}
@@ -624,38 +615,29 @@ export function readLastMessageEntry(sessionFile: string): SessionEntry | undefi
 export function sessionFormatVersion(sessionFile: string): number | undefined {
 	let firstLine: string;
 	try {
-		const content = readFileSync(sessionFile, "utf8");
-		firstLine = content.split("\n", 1)[0];
+		const fd = openSync(sessionFile, "r");
+		try {
+			const buffer = Buffer.alloc(4096);
+			const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+			firstLine = buffer.subarray(0, bytes).toString("utf8").split("\n", 1)[0];
+		} finally {
+			closeSync(fd);
+		}
 	} catch {
 		return undefined;
 	}
 	try {
 		const value: unknown = JSON.parse(firstLine);
-		const version = (value as { version?: unknown } | null)?.version;
-		return typeof version === "number" ? version : undefined;
+		const header = value as { type?: unknown; version?: unknown } | null;
+		if (header?.type !== "session") return undefined;
+		return typeof header.version === "number" ? header.version : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
 export function readLatestAssistant(sessionFile: string): AssistantMessage | undefined {
-	let content: string;
-	try {
-		content = readFileSync(sessionFile, "utf8");
-	} catch {
-		return undefined;
-	}
-	const entries: SessionEntry[] = [];
-	for (const line of content.split("\n")) {
-		if (!line.trim()) continue;
-		try {
-			const value: unknown = JSON.parse(line);
-			if (isSessionEntry(value)) entries.push(value);
-		} catch {
-			// The final JSONL record may still be in the process of being appended.
-		}
-	}
-	return activeBranch(entries).findLast(isAssistantEntry)?.message;
+	return parseSessionEntries(sessionFile).findLast(isAssistantEntry)?.message;
 }
 
 export function assistantText(message: AssistantMessage): string {

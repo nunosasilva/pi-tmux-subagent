@@ -29,7 +29,7 @@ export const commands = await jiti.import("../commands.ts");
 export const config = await jiti.import("../config.ts");
 
 export function findPiRelease() {
-	// Prefer the installed pi binary; fall back to the newest release's dist.
+	// Prefer the installed pi binary; fall back to the newest release's node_modules/.bin/pi.
 	try {
 		const { spawnSync } = require("node:child_process");
 		const probe = spawnSync("pi", ["--version"], { encoding: "utf8" });
@@ -40,13 +40,24 @@ export function findPiRelease() {
 	const releasesDir = join(homedir(), ".pi", "agent", "install", "releases");
 	const releases = readdirSync(releasesDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
 	for (const release of releases) {
-		const bin = join(releasesDir, release, "bin", "pi");
+		const bin = join(releasesDir, release, "node_modules", ".bin", "pi");
 		try {
 			require("node:fs").accessSync(bin);
 			return { bin, version: release };
 		} catch {
 			// Try the next release.
 		}
+	}
+	return undefined;
+}
+
+export function findPiTypes() {
+	// The installed pi ships its types under the release directory.
+	const releasesDir = join(homedir(), ".pi", "agent", "install", "releases");
+	const releases = readdirSync(releasesDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+	for (const release of releases) {
+		const types = join(releasesDir, release, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "core", "extensions", "types.d.ts");
+		if (require("node:fs").existsSync(types)) return { path: types, version: release };
 	}
 	return undefined;
 }
@@ -136,7 +147,7 @@ export function toolResultMessage(text) {
 
 /** A synthetic session file with a header line, then the given entries. */
 export function sessionFileWith(headerVersion, entries) {
-	const lines = [JSON.stringify({ type: "session", version: headerVersion, id: "header", parentId: null })];
+	const lines = [JSON.stringify({ type: "session", version: headerVersion, id: "header", timestamp: new Date().toISOString(), cwd: "/tmp" })];
 	for (const entry of entries) lines.push(JSON.stringify(entry));
 	return lines.join("\n") + "\n";
 }

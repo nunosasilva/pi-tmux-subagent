@@ -8,6 +8,7 @@ import { shared, validMetadata, writeMetadata } from "./harness.mjs";
 
 test("lock is released when the owner write fails (umask trick)", async (t) => {
 	if (process.platform === "win32") return t.skip("POSIX-only");
+	if (process.getuid?.() === 0) return t.skip("root bypasses permissions");
 	const dir = mkdtempSync(join(tmpdir(), "pi-subagent-test-lock-"));
 	try {
 		writeMetadata(dir, validMetadata(dir));
@@ -49,6 +50,32 @@ test("a no-owner lock is broken when the directory is stale", async () => {
 		const updated = shared.updateMetadata(dir, { name: "x" });
 		assert.ok(updated);
 		assert.equal(updated.name, "x");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a live holder blocks a second writer", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-subagent-test-lock-"));
+	try {
+		writeMetadata(dir, validMetadata(dir));
+		// Simulate a live holder: own pid, fresh timestamp, fresh lock directory.
+		const lockDir = join(dir, ".lock");
+		mkdirSync(lockDir);
+		writeFileSync(join(lockDir, "owner"), `${process.pid} nonce ${Date.now()}`);
+		assert.throws(() => shared.updateMetadata(dir, { name: "x" }), /Timed out/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a lock with no owner file is not stolen while fresh", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-subagent-test-lock-"));
+	try {
+		writeMetadata(dir, validMetadata(dir));
+		// The holder is between mkdir and writeFileSync: no owner file yet.
+		mkdirSync(join(dir, ".lock"));
+		assert.throws(() => shared.updateMetadata(dir, { name: "x" }), /Timed out/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

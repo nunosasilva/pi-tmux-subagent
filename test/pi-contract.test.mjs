@@ -2,11 +2,11 @@
 import { test } from "node:test";
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
-import { findPiRelease } from "./harness.mjs";
+import { readFileSync } from "node:fs";
+import { findPiRelease, findPiTypes } from "./harness.mjs";
 
 const pi = findPiRelease();
+const types = findPiTypes();
 
 function piHelp() {
 	const result = spawnSync(pi.bin, ["--help"], { encoding: "utf8" });
@@ -36,22 +36,19 @@ test("pi --help lists every flag we emit", { skip: !pi }, () => {
 test("pi --help thinking levels match VALID_THINKING_LEVELS", { skip: !pi }, () => {
 	const help = piHelp();
 	const match = help.match(/--thinking <level>\s+Set thinking level:\s*([^\n]+)/);
-	assert.ok(match, `could not parse --thinking line from pi ${pi.version} --help`);
+	assert.ok(match, `could not parse --thinking line from pi ${pi.version} --help; help:\n${help}`);
 	const levels = match[1].trim().replace(/,/g, "").split(/\s+/);
 	assert.deepEqual(levels, ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 });
 
-test("extension API names exist in types.d.ts", { skip: !pi }, () => {
-	// The installed pi ships its types under the release directory.
-	const release = pi.bin.includes("/install/releases/") ? pi.bin.split("/bin/pi")[0] : undefined;
-	const candidates = release
-		? [join(release, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "core", "extensions", "types.d.ts")]
-		: [];
-	const typesPath = candidates.find((path) => existsSync(path));
-	if (!typesPath) return; // No types available; skip rather than fail.
-	const types = readFileSync(typesPath, "utf8");
+test("extension API names exist in types.d.ts", { skip: !types }, (t) => {
+	if (!types) return t.skip("no pi types found");
+	const content = readFileSync(types.path, "utf8");
 	const names = [
 		"agent_settled",
+		"agent_start",
+		"session_start",
+		"session_shutdown",
 		"resources_discover",
 		"setActiveTools",
 		"getActiveTools",
@@ -63,8 +60,11 @@ test("extension API names exist in types.d.ts", { skip: !pi }, () => {
 		"deferred",
 		"promptGuidelines",
 		"promptSnippet",
+		"isIdle",
+		"hasUI",
+		"exposure",
 	];
 	for (const name of names) {
-		assert.ok(types.includes(name), `expected ${name} in pi ${pi.version} types.d.ts`);
+		assert.ok(content.includes(name), `expected ${name} in pi ${types.version} types.d.ts`);
 	}
 });

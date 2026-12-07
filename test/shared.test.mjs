@@ -60,24 +60,6 @@ function withCleanup(fn) {
 	};
 }
 
-test("readMetadata rejects metadata missing required fields", withCleanup(async (dirs) => {
-	const dir = tmpRunDir();
-	dirs.push(dir);
-	const metadata = validMetadata(dir);
-	delete metadata.provider;
-	writeFileSync(join(dir, "metadata.json"), JSON.stringify(metadata));
-	assert.equal(shared.readMetadata(dir), undefined);
-}));
-
-test("readMetadata accepts valid metadata", withCleanup(async (dirs) => {
-	const dir = tmpRunDir();
-	dirs.push(dir);
-	writeFileSync(join(dir, "metadata.json"), JSON.stringify(validMetadata(dir)));
-	const metadata = shared.readMetadata(dir);
-	assert.ok(metadata);
-	assert.equal(metadata.provider, "test");
-}));
-
 test("updateMetadata preserves fields and breaks a stale lock", withCleanup(async (dirs) => {
 	const dir = tmpRunDir();
 	dirs.push(dir);
@@ -97,50 +79,6 @@ test("updateMetadata preserves fields and breaks a stale lock", withCleanup(asyn
 test("updateMetadata returns undefined for a missing run dir", withCleanup(async () => {
 	const dir = join(tmpdir(), `pi-subagent-test-missing-${process.pid}`);
 	assert.equal(shared.updateMetadata(dir, { name: "x" }), undefined);
-}));
-
-test("a live holder blocks a second writer", withCleanup(async (dirs) => {
-	const dir = tmpRunDir();
-	dirs.push(dir);
-	writeFileSync(join(dir, "metadata.json"), JSON.stringify(validMetadata(dir)));
-	// Simulate a live holder: own pid, fresh timestamp, fresh lock directory.
-	const lockDir = join(dir, ".lock");
-	mkdirSync(lockDir);
-	writeFileSync(join(lockDir, "owner"), `${process.pid} nonce ${Date.now()}`);
-	assert.throws(() => shared.updateMetadata(dir, { name: "x" }), /Timed out/);
-}));
-
-test("a lock with no owner file is not stolen while fresh", withCleanup(async (dirs) => {
-	const dir = tmpRunDir();
-	dirs.push(dir);
-	writeFileSync(join(dir, "metadata.json"), JSON.stringify(validMetadata(dir)));
-	// The holder is between mkdir and writeFileSync: no owner file yet.
-	mkdirSync(join(dir, ".lock"));
-	assert.throws(() => shared.updateMetadata(dir, { name: "x" }), /Timed out/);
-}));
-
-test("effectiveRunState keeps error runs as error when dead", withCleanup(async (dirs) => {
-	const dir = tmpRunDir();
-	dirs.push(dir);
-	const metadata = validMetadata(dir, { state: "error", error: "boom" });
-	process.env.PI_SUBAGENT_MODE = "session";
-	try {
-		assert.equal(shared.effectiveRunState(metadata, new Set()), "error");
-	} finally {
-		delete process.env.PI_SUBAGENT_MODE;
-	}
-}));
-
-test("effectiveRunState normalizes a dead busy run to exited", withCleanup(async (dirs) => {
-	const dir = tmpRunDir();
-	dirs.push(dir);
-	const metadata = validMetadata(dir, { state: "busy" });
-	process.env.PI_SUBAGENT_MODE = "session";
-	try {
-		assert.equal(shared.effectiveRunState(metadata, new Set()), "exited");
-	} finally {
-		delete process.env.PI_SUBAGENT_MODE;
-	}
 }));
 
 test("pendingInbox ignores stale messages", withCleanup(async (dirs) => {

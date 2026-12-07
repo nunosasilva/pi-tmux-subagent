@@ -20,10 +20,10 @@ function withTmuxTmpDir(fn) {
 		try {
 			await fn();
 		} finally {
+			// Kill the isolated server while TMUX_TMPDIR is still active, then restore.
+			spawnSync("tmux", ["kill-server"], { encoding: "utf8", env: { ...process.env, TMUX_TMPDIR: tmp } });
 			if (previous === undefined) delete process.env.TMUX_TMPDIR;
 			else process.env.TMUX_TMPDIR = previous;
-			// Best-effort: kill the isolated server; never the user's.
-			spawnSync("tmux", ["kill-server"], { encoding: "utf8" });
 			rmSync(tmp, { recursive: true, force: true });
 		}
 	};
