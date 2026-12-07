@@ -331,6 +331,10 @@ export default function subagentExtension(pi: ExtensionAPI) {
 				updateMetadata(run.runDir, { state: "exited", error: undefined });
 			}
 			// Relaunch children that were suspended when this session was last quit or switched away from.
+			// `runAlive` also covers the child that is still dying from the previous shutdown: the
+			// suspend path stops waiting as soon as the tmux target is gone, so a child can outlive
+			// that check. Skipping it here is correct — relaunching would give one run two processes,
+			// and the next shutdown suspends it again.
 			for (const run of listRuns(ctx.sessionManager.getSessionId())) {
 				if (!run.suspended || runAlive(run)) continue;
 				if (!existsSync(run.sessionFile)) {
