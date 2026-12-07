@@ -50,14 +50,14 @@ interface SessionEntry {
 	message?: unknown;
 }
 
-interface AssistantMessage {
+export interface AssistantMessage {
 	role: "assistant";
 	content?: unknown;
 	stopReason?: string;
 	errorMessage?: string;
 }
 
-interface AssistantEntry extends SessionEntry {
+export interface AssistantEntry extends SessionEntry {
 	type: "message";
 	message: AssistantMessage;
 }
@@ -218,7 +218,10 @@ export function writeMetadata(metadata: RunMetadata): void {
 }
 
 const LOCK_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4));
-const LOCK_STALE_MS = 3000;
+// Deadline must stay well under the stale window, so a live holder is never stolen
+// while it is still inside its critical section.
+const LOCK_DEADLINE_MS = 2000;
+const LOCK_STALE_MS = 5000;
 
 function isProcessAlive(pid: number): boolean {
 	try {
@@ -231,25 +234,32 @@ function isProcessAlive(pid: number): boolean {
 
 function withMetadataLock<T>(runDir: string, fn: () => T): T {
 	const lockDir = join(runDir, ".lock");
-	const deadline = Date.now() + 5000;
+	const token = `${process.pid} ${Math.random().toString(36).slice(2)} ${Date.now()}`;
+	const deadline = Date.now() + LOCK_DEADLINE_MS;
 	for (;;) {
 		try {
 			mkdirSync(lockDir);
-			writeFileSync(join(lockDir, "owner"), `${process.pid} ${Date.now()}`, { mode: 0o600 });
+			writeFileSync(join(lockDir, "owner"), token, { mode: 0o600 });
 			break;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			// A stale lock (owner died mid-write, or older than LOCK_STALE_MS) is broken.
+			// A stale lock is broken: owner pid is dead, or the lock directory is older
+			// than LOCK_STALE_MS. A missing owner file means the holder is between
+			// mkdir and write — only break when the directory itself is stale.
+			let stale = false;
 			try {
-				const [pidText, mtimeText] = readFileSync(join(lockDir, "owner"), "utf8").trim().split(" ");
+				const [pidText, , mtimeText] = readFileSync(join(lockDir, "owner"), "utf8").trim().split(" ");
 				const pid = Number(pidText);
 				const ownerMtime = Number(mtimeText);
-				if (!isProcessAlive(pid) || Date.now() - ownerMtime > LOCK_STALE_MS) {
-					rmSync(lockDir, { recursive: true, force: true });
-					continue;
-				}
+				stale = !isProcessAlive(pid) || Date.now() - ownerMtime > LOCK_STALE_MS;
 			} catch {
-				// Owner file unreadable: treat the lock as stale.
+				try {
+					stale = Date.now() - statSync(lockDir).mtimeMs > LOCK_STALE_MS;
+				} catch {
+					stale = false;
+				}
+			}
+			if (stale) {
 				rmSync(lockDir, { recursive: true, force: true });
 				continue;
 			}
@@ -260,11 +270,19 @@ function withMetadataLock<T>(runDir: string, fn: () => T): T {
 	try {
 		return fn();
 	} finally {
-		rmSync(lockDir, { recursive: true, force: true });
+		// Only remove the lock if we still own it; a successor may have taken over.
+		try {
+			if (readFileSync(join(lockDir, "owner"), "utf8").trim() === token) {
+				rmSync(lockDir, { recursive: true, force: true });
+			}
+		} catch {
+			// Owner file gone: the lock was already broken or taken over.
+		}
 	}
 }
 
 export function updateMetadata(runDir: string, patch: Partial<RunMetadata>): RunMetadata | undefined {
+	if (!existsSync(runDir)) return undefined;
 	return withMetadataLock(runDir, () => {
 		const current = readMetadata(runDir);
 		if (!current) return undefined;
@@ -514,6 +532,26 @@ function activeBranch(entries: SessionEntry[]): SessionEntry[] {
 function isAssistantEntry(entry: SessionEntry): entry is AssistantEntry {
 	if (entry.type !== "message" || typeof entry.message !== "object" || entry.message === null) return false;
 	return (entry.message as Record<string, unknown>).role === "assistant";
+}
+
+export function readLastEntry(sessionFile: string): SessionEntry | undefined {
+	let content: string;
+	try {
+		content = readFileSync(sessionFile, "utf8");
+	} catch {
+		return undefined;
+	}
+	const entries: SessionEntry[] = [];
+	for (const line of content.split("\n")) {
+		if (!line.trim()) continue;
+		try {
+			const value: unknown = JSON.parse(line);
+			if (isSessionEntry(value)) entries.push(value);
+		} catch {
+			// The final JSONL record may still be in the process of being appended.
+		}
+	}
+	return activeBranch(entries).at(-1);
 }
 
 export function readLatestAssistant(sessionFile: string): AssistantMessage | undefined {

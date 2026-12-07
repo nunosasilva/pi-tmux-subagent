@@ -11,6 +11,7 @@ import {
 	listRuns,
 	listTmuxSessions,
 	pendingInbox,
+	readLastEntry,
 	readLatestAssistant,
 	readMetadata,
 	removeRunDir,
@@ -21,6 +22,8 @@ import {
 	killRunProcess,
 	runMode,
 	isValidRunName,
+	type AssistantEntry,
+	type AssistantMessage,
 	type InboxMessage,
 	type RunMetadata,
 	tmuxUnavailableReason,
@@ -325,22 +328,27 @@ async function waitSubagent(args: string[], signal?: AbortSignal): Promise<Comma
 	const timeoutSeconds = parseTimeout(args);
 	const deadline = Date.now() + timeoutSeconds * 1000;
 
-	let sawIdle = false;
+	const terminalAssistant = (sessionFile: string): AssistantMessage | undefined => {
+		// A completed turn ends with an assistant entry; an interrupted one leaves a trailing
+		// toolResult/user entry (or an assistant with stopReason "toolUse"). Only accept the
+		// transcript when the active branch ends in a terminal assistant entry.
+		const last = readLastEntry(sessionFile);
+		if (!last || last.type !== "message") return undefined;
+		const message = (last as AssistantEntry).message;
+		if (!message || message.role !== "assistant") return undefined;
+		if (message.stopReason !== "stop") return undefined;
+		return message;
+	};
 	while (Date.now() < deadline) {
 		const metadata = getRun(handle);
 		const pending = pendingInbox(metadata.runDir);
 		const state = effectiveRunState(metadata);
-		if (state === "idle") sawIdle = true;
 		// Check the transcript first: a child that finished and exited still holds a valid answer.
-		// Only accept it once we have observed the child idle during this wait; otherwise the
-		// transcript may hold a previous turn's answer from a child that died mid-turn.
 		if (state === "exited") {
-			if (sawIdle) {
-				const message = readLatestAssistant(metadata.sessionFile);
-				if (message) {
-					const broken = message.stopReason === "error" || message.stopReason === "aborted";
-					return { output: `${handle} finished\n\n${assistantText(message)}\n`, ok: !broken };
-				}
+			const message = terminalAssistant(metadata.sessionFile);
+			if (message) {
+				const broken = message.stopReason === "error" || message.stopReason === "aborted";
+				return { output: `${handle} finished\n\n${assistantText(message)}\n`, ok: !broken };
 			}
 			fail(`${handle} exited before finishing`);
 		}
@@ -365,9 +373,14 @@ async function stopSubagent(args: string[]): Promise<string> {
 	if (wasRunning) {
 		const shutDown = await waitForRunShutdown(metadata.runDir);
 		if (!shutDown) {
-			// The child may still be writing; keep the run dir and mark it suspended so a
-			// later session start retries the launch instead of silently dropping it.
-			updateMetadata(metadata.runDir, { suspended: true });
+			// The child may still be writing; keep the run dir and record the failure.
+			// Do not mark it suspended: a later session start must not relaunch a
+			// subagent the user just stopped.
+			try {
+				updateMetadata(metadata.runDir, { state: "error", error: "Stopped by parent; did not shut down in time" });
+			} catch {
+				// The run dir may have vanished; the kill already happened.
+			}
 			return `Stopped ${runDisplayName(metadata)} (still shutting down; run dir kept)\n`;
 		}
 	}

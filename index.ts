@@ -475,7 +475,9 @@ export default function subagentExtension(pi: ExtensionAPI) {
 			}, 250);
 			timer.unref();
 		}
-		void processInbox();
+		void processInbox().catch(() => {
+			// Same guard as the interval: a failed tick must not kill the child.
+		});
 	});
 
 	pi.on("agent_start", (_event, ctx) => {

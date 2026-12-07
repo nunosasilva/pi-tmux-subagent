@@ -63,7 +63,7 @@ Put the setting in one of these, highest precedence first:
 
 ## Quit and resume
 
-By default, a subagent is **suspended** when the parent Pi session quits (its tmux process is killed but its transcript and metadata are kept) and **relaunched** when that session is resumed. Dead children are cleaned up at session start: any run whose parent is this session and whose pane/session is no longer alive is normalized to `exited` and no longer listed or relaunched.
+By default, a subagent is **suspended** when the parent Pi session quits (its tmux process is killed but its transcript and metadata are kept) and **relaunched** when that session is resumed. Dead children are cleaned up at session start: any run whose parent is this session and whose pane/session is no longer alive is normalized to `exited` and no longer listed or relaunched — except suspended runs, which are relaunched instead.
 
 To instead hard-kill every child on quit and delete its run dir/transcript, set:
 
