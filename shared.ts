@@ -298,6 +298,8 @@ export function withMetadataLock<T>(runDir: string, fn: () => T): T | undefined 
 	}
 }
 
+const REQUIRED_KEYS = ["state", "hasStarted", "sessionFile", "cwd", "provider", "model", "thinking"];
+
 const PATCHABLE_KEYS = new Set([
 	"name",
 	"parentSessionId",
@@ -320,7 +322,6 @@ export function updateMetadata(runDir: string, patch: Partial<RunMetadata>): Run
 	for (const key of Object.keys(patch)) {
 		if (!PATCHABLE_KEYS.has(key)) throw new Error(`Unknown metadata field: ${key}`);
 	}
-	const REQUIRED_KEYS = ["state", "hasStarted", "sessionFile", "cwd", "provider", "model", "thinking"];
 	for (const key of REQUIRED_KEYS) {
 		if (patch[key] === undefined && key in patch) throw new Error(`${key} must not be undefined`);
 	}

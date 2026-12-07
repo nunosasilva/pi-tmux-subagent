@@ -3,10 +3,10 @@ import { test } from "node:test";
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { findPiRelease, findPiTypes } from "./harness.mjs";
+import { resolvePi } from "./harness.mjs";
 
-const pi = findPiRelease();
-const types = findPiTypes();
+const pi = resolvePi();
+const types = pi ? { path: pi.typesPath, version: pi.typesVersion } : undefined;
 
 function piHelp() {
 	const result = spawnSync(pi.bin, ["--help"], { encoding: "utf8" });
@@ -41,8 +41,8 @@ test("pi --help thinking levels match VALID_THINKING_LEVELS", { skip: !pi }, () 
 	assert.deepEqual(levels, ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 });
 
-test("extension API names exist in types.d.ts", { skip: !types }, (t) => {
-	if (!types) return t.skip("no pi types found");
+test("extension API names exist in types.d.ts", { skip: !types?.path }, (t) => {
+	if (!types?.path) return t.skip("no pi types found");
 	const content = readFileSync(types.path, "utf8");
 	const names = [
 		"agent_settled",

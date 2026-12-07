@@ -56,6 +56,19 @@ test("updateMetadata rejects an invalid state and leaves metadata untouched", as
 	}
 });
 
+test("updateMetadata rejects an undefined required key and leaves metadata untouched", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-subagent-test-meta-"));
+	try {
+		writeMetadata(dir, validMetadata(dir, { state: "busy" }));
+		assert.throws(() => shared.updateMetadata(dir, { state: undefined }), /state must not be undefined/);
+		assert.throws(() => shared.updateMetadata(dir, { sessionFile: undefined }), /sessionFile must not be undefined/);
+		assert.throws(() => shared.updateMetadata(dir, { thinking: undefined }), /thinking must not be undefined/);
+		assert.equal(shared.readMetadata(dir).state, "busy");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("updateMetadata rejects unknown keys", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-subagent-test-meta-"));
 	try {

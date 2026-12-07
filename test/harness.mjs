@@ -28,6 +28,33 @@ export const shared = await jiti.import("../shared.ts");
 export const commands = await jiti.import("../commands.ts");
 export const config = await jiti.import("../config.ts");
 
+export function resolvePi() {
+	// Resolve one pi artifact: the installed binary (preferred) or the newest release dir.
+	try {
+		const { spawnSync } = require("node:child_process");
+		const probe = spawnSync("pi", ["--version"], { encoding: "utf8" });
+		if (probe.status === 0) {
+			const types = findPiTypes();
+			return { bin: "pi", version: probe.stdout.trim(), typesPath: types?.path, typesVersion: types?.version };
+		}
+	} catch {
+		// Fall through to the release directory.
+	}
+	const releasesDir = join(homedir(), ".pi", "agent", "install", "releases");
+	const releases = readdirSync(releasesDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+	for (const release of releases) {
+		const bin = join(releasesDir, release, "node_modules", ".bin", "pi");
+		try {
+			require("node:fs").accessSync(bin);
+			const types = join(releasesDir, release, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "core", "extensions", "types.d.ts");
+			return { bin, version: release, typesPath: require("node:fs").existsSync(types) ? types : undefined, typesVersion: release };
+		} catch {
+			// Try the next release.
+		}
+	}
+	return undefined;
+}
+
 export function findPiRelease() {
 	// Prefer the installed pi binary; fall back to the newest release's node_modules/.bin/pi.
 	try {
