@@ -163,6 +163,7 @@ export function runAlive(metadata: RunMetadata, sessions?: ReadonlySet<string>):
  * The first live subagent pane for this session: the one the later subagents split beside.
  * Pane layout is mixed on purpose: the first subagent stacks below the parent pane (-v);
  * every later subagent is split -h beside that first pane.
+ * Exported for tests; not part of the public API.
  */
 export function firstAlivePane(parentSessionId: string | undefined): string | undefined {
 	if (!parentSessionId) return undefined;
@@ -350,16 +351,6 @@ export function updateMetadata(runDir: string, patch: Partial<RunMetadata>): Run
 }
 
 /**
- * Wait until the run's tmux session or pane is gone, or the timeout elapses.
- *
- * Presence in tmux is the only reliable end-of-life signal. A child killed by signal
- * cannot record its own exit: tmux destroys the terminal first, the terminal-lost path
- * races pi's shutdown, and the child's `session_shutdown` handler never runs. Measured
- * on pi 1.8.0: a graceful quit (Ctrl+D) writes `state: "exited"` in under 200ms, while
- * `tmux kill-session` never writes at all. Waiting for the child's metadata would
- * therefore always time out on every kill, in both pane and session mode.
- */
-/**
  * Suspend-or-kill the children of the session that is quitting. Dead runs are dropped
  * (unless suspended); live runs are marked suspended (default) or killed for good
  * (killOnQuit) and waited on liveness rather than on the child's own write, which a
@@ -368,8 +359,7 @@ export function updateMetadata(runDir: string, patch: Partial<RunMetadata>): Run
  * `runs` should be the session's runs, as returned by listRuns. The function mutates
  * the run dirs it touches and leaves the input objects untouched.
  */
-export async function suspendOrKillRuns(runs: RunMetadata[], options: { killOnQuit: boolean }): Promise<void> {
-	const killOnQuit = options.killOnQuit;
+export async function suspendOrKillRuns(runs: RunMetadata[], { killOnQuit }: { killOnQuit: boolean }): Promise<void> {
 	const stopping: RunMetadata[] = [];
 	for (const run of runs) {
 		if (!runAlive(run)) {
@@ -393,6 +383,16 @@ export async function suspendOrKillRuns(runs: RunMetadata[], options: { killOnQu
 	}
 }
 
+/**
+ * Wait until the run's tmux session or pane is gone, or the timeout elapses.
+ *
+ * Presence in tmux is the only reliable end-of-life signal. A child killed by signal
+ * cannot record its own exit: tmux destroys the terminal first, the terminal-lost path
+ * races pi's shutdown, and the child's `session_shutdown` handler never runs. Measured
+ * on pi 1.8.0: a graceful quit (Ctrl+D) writes `state: "exited"` in under 200ms, while
+ * `tmux kill-session` never writes at all. Waiting for the child's metadata would
+ * therefore always time out on every kill, in both pane and session mode.
+ */
 export async function waitForRunGone(metadata: RunMetadata, timeoutMs = 2000): Promise<boolean> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {

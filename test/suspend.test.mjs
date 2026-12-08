@@ -3,14 +3,11 @@
 import { test } from "node:test";
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { shared, withAgentDir, withEnv, withTmuxTmpDir, tmuxAvailable, validMetadata, writeMetadata } from "./harness.mjs";
 
-const HINT = "fixture run";
-
-test("dead run, not suspended: run dir is removed", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
+test("dead run, not suspended: run dir is removed", async () => {
 	await withAgentDir(async (root) => {
 		const handle = "abc123";
 		const runDir = join(root, "subagents", handle);
@@ -18,9 +15,9 @@ test("dead run, not suspended: run dir is removed", { skip: !tmuxAvailable() }, 
 		await shared.suspendOrKillRuns([shared.readMetadata(runDir)], { killOnQuit: false });
 		assert.equal(existsSync(runDir), false, "dead+not-suspended run must be removed");
 	});
-}));
+});
 
-test("dead run, suspended: run dir is kept untouched", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
+test("dead run, suspended: run dir is kept untouched", async () => {
 	await withAgentDir(async (root) => {
 		const handle = "abc123";
 		const runDir = join(root, "subagents", handle);
@@ -30,7 +27,7 @@ test("dead run, suspended: run dir is kept untouched", { skip: !tmuxAvailable() 
 		const after = shared.readMetadata(runDir);
 		assert.equal(after.suspended, true, "suspended marker must stay");
 	});
-}));
+});
 
 test("live run, suspend (default): marked suspended, killed, dir kept", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
 	await withAgentDir(async (root) => {
@@ -42,7 +39,7 @@ test("live run, suspend (default): marked suspended, killed, dir kept", { skip: 
 		try {
 			await withEnv({ PI_SUBAGENT_MODE: "session", TMUX: undefined }, async () => {
 				const run = shared.readMetadata(runDir);
-				assert.equal(shared.runAlive(run), true, HINT);
+				assert.equal(shared.runAlive(run), true, "fixture session must look alive");
 				await shared.suspendOrKillRuns([run], { killOnQuit: false });
 				assert.equal(shared.runAlive(shared.readMetadata(runDir)), false, "session must be gone");
 				const after = shared.readMetadata(runDir);
@@ -65,8 +62,9 @@ test("live run, kill-on-quit: dir removed once the child is gone", { skip: !tmux
 		try {
 			await withEnv({ PI_SUBAGENT_MODE: "session", TMUX: undefined }, async () => {
 				const run = shared.readMetadata(runDir);
-				assert.equal(shared.runAlive(run), true, HINT);
+				assert.equal(shared.runAlive(run), true, "fixture session must look alive");
 				await shared.suspendOrKillRuns([run], { killOnQuit: true });
+				assert.equal(shared.tmuxSessionExists(session), false, "session must be gone");
 				assert.equal(existsSync(runDir), false, "kill-on-quit must remove the run dir");
 			});
 		} finally {
