@@ -164,7 +164,7 @@ export function runAlive(metadata: RunMetadata, sessions?: ReadonlySet<string>):
  * Pane layout is mixed on purpose: the first subagent stacks below the parent pane (-v);
  * every later subagent is split -h beside that first pane.
  */
-function firstAlivePane(parentSessionId: string | undefined): string | undefined {
+export function firstAlivePane(parentSessionId: string | undefined): string | undefined {
 	if (!parentSessionId) return undefined;
 	// listRuns is sorted by createdAt ascending.
 	for (const run of listRuns(parentSessionId)) {
@@ -359,6 +359,40 @@ export function updateMetadata(runDir: string, patch: Partial<RunMetadata>): Run
  * `tmux kill-session` never writes at all. Waiting for the child's metadata would
  * therefore always time out on every kill, in both pane and session mode.
  */
+/**
+ * Suspend-or-kill the children of the session that is quitting. Dead runs are dropped
+ * (unless suspended); live runs are marked suspended (default) or killed for good
+ * (killOnQuit) and waited on liveness rather than on the child's own write, which a
+ * signal-killed child never performs.
+ *
+ * `runs` should be the session's runs, as returned by listRuns. The function mutates
+ * the run dirs it touches and leaves the input objects untouched.
+ */
+export async function suspendOrKillRuns(runs: RunMetadata[], options: { killOnQuit: boolean }): Promise<void> {
+	const killOnQuit = options.killOnQuit;
+	const stopping: RunMetadata[] = [];
+	for (const run of runs) {
+		if (!runAlive(run)) {
+			if (!run.suspended) removeRunDir(run.runDir);
+			continue;
+		}
+		if (!killOnQuit) {
+			updateMetadata(run.runDir, { suspended: true });
+		}
+		killRunProcess(run);
+		stopping.push(run);
+	}
+	const gone = await Promise.all(stopping.map((run) => waitForRunGone(run)));
+	if (killOnQuit) {
+		// Only drop the run dir once the process is actually gone; one that survives the
+		// kill keeps its transcript and is marked so it stays inspectable.
+		for (let i = 0; i < stopping.length; i++) {
+			if (gone[i]) removeRunDir(stopping[i].runDir);
+			else updateMetadata(stopping[i].runDir, { state: "error", error: "Child did not shut down in time" });
+		}
+	}
+}
+
 export async function waitForRunGone(metadata: RunMetadata, timeoutMs = 2000): Promise<boolean> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {

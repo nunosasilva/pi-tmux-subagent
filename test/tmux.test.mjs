@@ -113,3 +113,54 @@ test("wait: busy run with a live session times out", { skip: !tmuxAvailable() },
 		}
 	});
 }));
+
+test("stop in pane mode removes the run dir when the child never records its exit", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
+	await withAgentDir(async (root) => {
+		const handle = "abc123";
+		const runDir = join(root, "subagents", handle);
+		// A stand-in pane whose process never writes metadata, like a signal-killed pi.
+		const created = spawnSync("tmux", ["new-session", "-d", "-s", "holder", "-P", "-F", "#{pane_id}", "--", "sleep", "30"], { encoding: "utf8" });
+		assert.equal(created.status, 0, created.stderr);
+		const paneId = created.stdout.trim();
+		writeMetadata(runDir, validMetadata(runDir, { state: "busy", paneId }));
+		try {
+			await withEnv({ PI_SUBAGENT_MODE: "pane", TMUX: undefined }, async () => {
+				assert.equal(shared.runAlive(shared.readMetadata(runDir)), true, "fixture pane must look alive");
+				const result = await commands.runSubagentCommand(["stop", handle], { cwd: runDir });
+				assert.match(result.output, /^Stopped abc123/);
+				assert.doesNotMatch(result.output, /still/, "must not report a timeout for a dead pane");
+				assert.equal(existsSync(runDir), false, "run dir must be removed");
+				assert.equal(shared.paneExists(paneId), false, "pane must be gone");
+			});
+		} finally {
+			spawnSync("tmux", ["kill-session", "-t", "holder"]);
+		}
+	});
+}));
+
+test("firstAlivePane: skips dead panes and surviving runs, all dead yields undefined", { skip: !tmuxAvailable() }, withTmuxTmpDir(async () => {
+	await withAgentDir(async (root) => {
+		const a = spawnSync("tmux", ["new-session", "-d", "-s", "holder-a", "-P", "-F", "#{pane_id}", "--", "sleep", "30"], { encoding: "utf8" });
+		assert.equal(a.status, 0, a.stderr);
+		const paneA = a.stdout.trim();
+		const b = spawnSync("tmux", ["new-session", "-d", "-s", "holder-b", "-P", "-F", "#{pane_id}", "--", "sleep", "30"], { encoding: "utf8" });
+		assert.equal(b.status, 0, b.stderr);
+		const paneB = b.stdout.trim();
+		const runDirA = join(root, "subagents", "oldrun1");
+		const runDirB = join(root, "subagents", "newrun2");
+		writeMetadata(runDirA, validMetadata(runDirA, { paneId: paneA, parentSessionId: "parent", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }));
+		writeMetadata(runDirB, validMetadata(runDirB, { paneId: paneB, parentSessionId: "parent", createdAt: "2026-01-02T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z" }));
+		try {
+			// Both alive: the oldest run owns the pane slot.
+			assert.equal(shared.firstAlivePane("parent"), paneA);
+			spawnSync("tmux", ["kill-session", "-t", "holder-a"]);
+			// The old run's pane is gone: the newer run answers.
+			assert.equal(shared.firstAlivePane("parent"), paneB);
+			spawnSync("tmux", ["kill-session", "-t", "holder-b"]);
+			assert.equal(shared.firstAlivePane("parent"), undefined);
+		} finally {
+			spawnSync("tmux", ["kill-session", "-t", "holder-a"]);
+			spawnSync("tmux", ["kill-session", "-t", "holder-b"]);
+		}
+	});
+}));

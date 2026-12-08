@@ -19,7 +19,7 @@ Forked from [badlogic/pi-subagent](https://github.com/badlogic/pi-subagent). Thi
 |---|---|
 | `index.ts` | Extension entry. Registers the `subagent` tool, `/subagent` command, widget, and session lifecycle hooks (start/shutdown/switch). Not loaded in tests (imports pi-coding-agent/pi-tui). |
 | `commands.ts` | Command implementations (spawn/wait/stop/list/send/status/rename/config). `runSubagentCommand(argv, context, signal)` is the single dispatch entry. |
-| `shared.ts` | Shared logic: metadata schema (v2), locking, tmux helpers, transcript parsing, run lifecycle, config-adjacent helpers. |
+| `shared.ts` | Shared logic: metadata schema (v2), locking, tmux helpers, transcript parsing, run lifecycle (`suspendOrKillRuns`, `waitForRunGone`, `killRunProcess`), config-adjacent helpers. |
 | `config.ts` | `exposure` config: env > project > global > default (`direct` or `deferred`). |
 | `subagent.ts` | CLI entry wrapping `commands.ts`. |
 | `skills/subagent/SKILL.md` | The skill loaded into parent sessions (and not into child sessions). |
@@ -37,7 +37,7 @@ Forked from [badlogic/pi-subagent](https://github.com/badlogic/pi-subagent). Thi
 ## How to run things
 
 ```sh
-npm test          # node --test test/*.test.mjs — 50 tests, no network, no real pi runs
+npm test          # node --test test/*.test.mjs — 61 tests, no network, no real pi runs
 ```
 
 Tests load the TypeScript sources via **jiti** from the newest installed pi release (`~/.pi/agent/install/releases/*/node_modules/jiti`). If no release is found, set `PI_JITI_PATH` to a jiti directory. tmux tests skip visibly when tmux is absent; pi-contract tests skip visibly when pi or its types are unavailable.

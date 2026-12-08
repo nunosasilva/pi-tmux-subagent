@@ -66,8 +66,29 @@ These tests assert the extension's assumptions about the installed pi still hold
 Isolated with `TMUX_TMPDIR`; skipped when tmux is unavailable.
 
 - `paneExists`: a real pane is found, a dead pane is not
+- `paneExists`: a pane retained by `remain-on-exit` is not alive
 - session lifecycle: `new-session`, `list-sessions`, `has-session`, `kill-session`
+- `waitForRunGone`: false while the session is alive, true once it is killed
+- `stop`: removes the run dir when the killed child never records its exit
+- `stop` in pane mode: removes the run dir when the killed pane never records its exit
 - `wait`: a busy run with a live session times out
+- `firstAlivePane`: skips dead panes, returns the alive run, all dead yields `undefined`
+
+### `suspend.test.mjs` — the shutdown lifecycle
+
+`shared.suspendOrKillRuns` is the extracted session-shutdown logic (`index.ts` delegates to it). Dead runs are removed unless suspended; live runs are marked suspended (default) or killed for good (`killOnQuit`).
+
+- dead run, not suspended: run dir is removed
+- dead run, suspended: run dir is kept, marker untouched
+- live run, suspend: marked suspended in metadata, session gone, run dir kept
+- live run, kill-on-quit: run dir removed once the child is gone
+
+### `stop.test.mjs` — the still-running branch
+
+A fake `tmux` on `PATH` (POSIX-only, in its own file so the `PATH` override cannot leak) keeps the run's session "alive" and fails the kill — deterministically reproducing a wedged child.
+
+- `stop`: error recorded, run dir kept, not marked suspended
+- kill-on-quit: error recorded, run dir kept, not marked suspended
 
 ### `misc.test.mjs` — helpers and config
 
